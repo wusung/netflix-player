@@ -405,6 +405,8 @@ pub struct Player {
     carry: Option<crate::player_next::NextTracks>,
     /// The "跳過片頭" button (`set_intro`, UX-SKIP).
     pub(crate) skip: crate::player_skip::SkipState,
+    /// The right-click menu of the video (UX-CONTEXT-MENU-PLAYER, REQ-UX-076).
+    pub(crate) ctxmenu: crate::context_menu::Host<()>,
 }
 
 impl Player {
@@ -481,6 +483,7 @@ impl Player {
             post_play: None,
             carry: None,
             skip: Default::default(),
+            ctxmenu: crate::context_menu::Host::new(std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1")),
         };
         let tracks = p.view.audio_tracks();
         p.title_audio = if tracks.is_empty() { cfg.audio } else { tracks };
@@ -1041,12 +1044,13 @@ impl Player {
                 "shot" => {
                     shot(&self.ctx, arg, self.test_content, "ui", self.t0);
                 }
-                "move" | "tap" => match point_arg(arg) {
+                "move" | "tap" | "rtap" => match point_arg(arg) {
                     Some(pos) => {
                         if verb == "move" {
                             self.inject.push_back(vec![Event::PointerMoved(pos)]);
                         } else {
-                            self.inject.extend(tap_events(pos));
+                            let button = if verb == "rtap" { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
+                            self.inject.extend(tap_events(pos, button));
                         }
                         // The events go in at the next frame (`raw_input`): make one now.
                         self.ctx.request_repaint();
@@ -1060,6 +1064,14 @@ impl Player {
                         self.ctx.request_repaint();
                     }
                     None => eprintln!("[ui] script: bad drag {arg}"),
+                },
+                // The window loses or gets the keyboard focus (right-click menu `reason=focus`).
+                "window-focus" => match arg {
+                    "on" | "off" => {
+                        self.inject.push_back(vec![Event::WindowFocused(arg == "on")]);
+                        self.ctx.request_repaint();
+                    }
+                    _ => eprintln!("[ui] script: bad window-focus {arg}"),
                 },
                 "maximize" => match arg {
                     "on" | "off" => self.ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(arg == "on")),
@@ -1451,11 +1463,71 @@ impl Player {
     }
 
     /// `move=` and `tap=` input of the script (`run_script`): one group per frame, ahead of the
-    /// frame's own input. For the window's `raw_input_hook`.
+    /// frame's own input; then the right-click menu (presses outside it, the window focus, the
+    /// wheel; no menu open: the input is not changed). For the window's `raw_input_hook` (the
+    /// browse window's too, while it plays).
     pub fn raw_input(&mut self, raw: &mut egui::RawInput) {
         if let Some(group) = self.inject.pop_front() {
             raw.events.extend(group);
             self.ctx.request_repaint();
+        }
+        self.ctxmenu.raw_input(&mut raw.events);
+    }
+
+    /// The right-click menu can be open: the video shows, with no panel, speed menu, episode
+    /// panel, countdown, prompt, error screen or post-play screen (`docs/design/UX-CONTEXT-MENU-PLAYER.md`).
+    fn ctx_ok(&self) -> bool {
+        // The error screen (not the network error: playback goes on there with the play key).
+        let net = self.view.net_error();
+        let error = self.view.error().is_some_and(|m| net.as_ref() != Some(&m));
+        self.closed.is_none() && !self.retrying && self.post_play.is_none() && !error && self.menu.is_none() && !self.next.as_ref().is_some_and(|n| n.overlay_open())
+    }
+
+    /// The menu items, their text from the state now (REQ-UX-076).
+    fn context_items(&self) -> Vec<crate::context_menu::Item> {
+        use crate::context_menu::Item;
+        let play = self.view.is_paused() || self.view.ended();
+        vec![
+            Item::new("pause", if play { "播放" } else { "暫停" }),
+            Item::new("tracks", "音軌與字幕"),
+            Item::new("fullscreen", if self.fullscreen { "離開全螢幕" } else { "全螢幕" }),
+            Item::new("back", "返回"),
+        ]
+    }
+
+    /// After the video, the control bar and the overlays: open the menu on a right click on the
+    /// video (not on `controls`), or at the video's top left on the menu key; draw it.
+    fn context_frame(&mut self, video: &egui::Response, area: Rect, controls: &[Rect], now: Instant) {
+        if self.ctx_ok() {
+            let at = video.secondary_clicked().then(|| self.ctx.input(|i| i.pointer.press_origin().or(i.pointer.interact_pos()))).flatten();
+            if let Some(p) = at.filter(|p| !controls.iter().any(|r| r.contains(*p))) {
+                let items = self.context_items();
+                self.ctxmenu.open(&self.ctx, "player", items, p, area, false, ());
+            }
+            if self.ctxmenu.take_key_open() {
+                let items = self.context_items();
+                self.ctxmenu.open(&self.ctx, "player", items, area.min, area, true, ());
+            }
+        }
+        if let Some(((), code)) = self.ctxmenu.draw(&self.ctx) {
+            self.context_pick(code, now);
+        }
+        self.ctxmenu.end_frame(&self.ctx);
+    }
+
+    /// Run a picked menu item: the same function as its key or button (REQ-UX-076).
+    fn context_pick(&mut self, code: &str, now: Instant) {
+        match code {
+            "pause" => self.toggle_pause("context", now),
+            "tracks" => self.toggle_panel("context"),
+            "fullscreen" => self.toggle_fullscreen("context"),
+            // The back button; the window of its own has none: `Q` there.
+            "back" if self.embedded => self.close("context"),
+            "back" => {
+                eprintln!("[ui] t={:.3} quit via=context", self.secs(Instant::now()));
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            _ => {}
         }
     }
 
@@ -1519,6 +1591,15 @@ impl Player {
             self.last_move = now;
         }
         self.run_script(now);
+        // The right-click menu takes the keys first (REQ-UX-073), before the panels, the
+        // skip button and the shortcuts.
+        let can = self.ctx_ok();
+        if !can {
+            self.ctxmenu.close(crate::context_menu::Reason::Focus);
+        }
+        if let Some(((), code)) = self.ctxmenu.keys(&self.ctx, can) {
+            self.context_pick(code, now);
+        }
         self.next_pass(now);
         self.watch_end(now);
         if self.closed.is_some() {
@@ -1620,6 +1701,7 @@ impl Player {
         self.log_layout(bar, rects.as_deref(), sub_area);
         self.draw_next(area);
         self.draw_skip(area);
+        self.context_frame(&video_resp, area, &controls, now);
 
         // Repaint plan.
         let Some(mut wait) = t.wait else {
@@ -2263,6 +2345,8 @@ const SCRIPT_MAX_SECS: f64 = 86400.0;
 ///   Public test content only (`shot`).
 /// - `move=<x>,<y>`: move the mouse there (points). `tap=<x>,<y>`: move there, press and release
 ///   the left button, one step per frame. Real input events (the window's `raw_input_hook`).
+///   `rtap=<x>,<y>`: the same with the right button (right-click menu, lead decision 121).
+/// - `window-focus=on` / `window-focus=off`: the window gets or loses the keyboard focus.
 /// - `wheel=<x>,<y>,<dy>`: move the mouse there, then turn the wheel by `dy` points (egui sign:
 ///   negative moves the content up, to show what is below). One step per frame, like `tap=`.
 /// - `drag=<x>,<y>,<dx>,<dy>`: move the mouse to `x,y`, press the left button, move by
@@ -2295,10 +2379,11 @@ fn point_arg(arg: &str) -> Option<Pos2> {
     (x.is_finite() && y.is_finite()).then(|| Pos2::new(x, y))
 }
 
-/// The input of `tap=` at `pos`, one group per frame: move there (so the widgets under the
-/// mouse are known, and a hidden control bar shows), press, release.
-fn tap_events(pos: Pos2) -> [Vec<Event>; 3] {
-    let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+/// The input of `tap=` (primary button) and `rtap=` (secondary, lead decision 121) at `pos`,
+/// one group per frame: move there (so the widgets under the mouse are known, and a hidden
+/// control bar shows), press, release.
+fn tap_events(pos: Pos2, button: egui::PointerButton) -> [Vec<Event>; 3] {
+    let button = |pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
     [vec![Event::PointerMoved(pos)], vec![button(true)], vec![button(false)]]
 }
 
@@ -2626,6 +2711,27 @@ mod tests {
         fn settle(&mut self) -> Vec<VideoAction> {
             self.frame(Vec::new(), 300);
             std::mem::take(&mut self.acts)
+        }
+    }
+
+    /// REQ-UX-076 (7), REQ-UX-073: right clicks on the video are no left-click actions: two
+    /// within the double-click time do not toggle fullscreen, none pauses, a right press that
+    /// moves past `DRAG_START` drags no window (maximized or not).
+    #[test]
+    fn right_clicks_no_video_action() {
+        for maximized in [false, true] {
+            let mut m = Mouse::new();
+            m.maximized = maximized;
+            let right = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+            for _ in 0..2 {
+                m.frame(vec![right(m.pos, true)], 16);
+                m.frame(vec![right(m.pos, false)], 16);
+            }
+            m.frame(vec![right(m.pos, true)], 16);
+            m.drag_by(20.0);
+            m.frame(vec![right(m.pos, false)], 16);
+            assert_eq!(m.settle(), Vec::new(), "maximized={maximized}");
+            assert_eq!(m.bar_clicks, 0);
         }
     }
 
@@ -3055,10 +3161,14 @@ mod tests {
         let [m, w] = wheel_events(Pos2::new(1.0, 2.0), -5.0);
         assert!(matches!(m[..], [Event::PointerMoved(q)] if q == Pos2::new(1.0, 2.0)));
         assert!(matches!(w[..], [Event::MouseWheel { delta, .. }] if delta == Vec2::new(0.0, -5.0)));
-        let [m, p, r] = tap_events(Pos2::new(1.0, 2.0));
+        let [m, p, r] = tap_events(Pos2::new(1.0, 2.0), egui::PointerButton::Primary);
         assert!(matches!(m[..], [Event::PointerMoved(q)] if q == Pos2::new(1.0, 2.0)));
-        assert!(matches!(p[..], [Event::PointerButton { pressed: true, .. }]));
+        assert!(matches!(p[..], [Event::PointerButton { pressed: true, button: egui::PointerButton::Primary, .. }]));
         assert!(matches!(r[..], [Event::PointerButton { pressed: false, .. }]));
+        // `rtap=` (lead decision 121): the same with the secondary button.
+        let [_, p, r] = tap_events(Pos2::new(1.0, 2.0), egui::PointerButton::Secondary);
+        assert!(matches!(p[..], [Event::PointerButton { pressed: true, button: egui::PointerButton::Secondary, .. }]));
+        assert!(matches!(r[..], [Event::PointerButton { pressed: false, button: egui::PointerButton::Secondary, .. }]));
     }
 
     #[test]

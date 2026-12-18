@@ -80,10 +80,10 @@ impl Player {
         (show_bar, idle)
     }
 
-    /// The bar does not hide now, whatever the mouse does: paused, ended, a menu is open or the
-    /// progress bar is dragged.
+    /// The bar does not hide now, whatever the mouse does: paused, ended, a menu (the panel,
+    /// the speed menu or the right-click menu) is open or the progress bar is dragged.
     fn bar_stays(&self) -> bool {
-        bar_stays(self.view.is_paused(), self.view.ended(), self.menu.is_some(), self.drag.is_some())
+        bar_stays(self.view.is_paused(), self.view.ended(), self.menu.is_some() || self.ctxmenu.is_open(), self.drag.is_some())
     }
 
     /// When to wake to hide the bar (see `hide_in`). None while the bar stays (TD-BAR-REDRAW):
@@ -128,19 +128,15 @@ impl Player {
         let seek_resp = ui.interact(track.expand2(Vec2::new(0.0, st.track_hit)), Id::unique("seek-bar"), Sense::click_and_drag());
         if let Some(d) = dur {
             let at = |p: Pos2| ((p.x - track.left()) / track.width()).clamp(0.0, 1.0) as f64 * d;
-            let p = seek_resp.interact_pointer_pos();
-            if seek_resp.drag_stopped() {
-                if let Some(t) = self.drag.take().or(p.map(at)) {
-                    self.seek_to(t, "drag");
+            match seek_input(&seek_resp) {
+                SeekInput::Release(p) => {
+                    if let Some(t) = self.drag.take().or(p.map(at)) {
+                        self.seek_to(t, "drag");
+                    }
                 }
-            } else if seek_resp.dragged() {
-                if let Some(p) = p {
-                    self.drag = Some(at(p));
-                }
-            } else if seek_resp.clicked()
-                && let Some(p) = p
-            {
-                self.seek_to(at(p), "click");
+                SeekInput::Drag(p) => self.drag = Some(at(p)),
+                SeekInput::Click(p) => self.seek_to(at(p), "click"),
+                SeekInput::None => {}
             }
         }
         let pos = self.drag.unwrap_or_else(|| self.view.position().unwrap_or(0.0));
@@ -203,7 +199,8 @@ impl Player {
         });
         let slider = slider.inner;
         rects.push(("volume", slider.rect));
-        if slider.changed() {
+        // Left button and keys only: a right press or drag leaves the volume (REQ-UX-073).
+        if slider.changed() && !ui.input(|i| other_button(&i.pointer)) {
             self.muted = false;
             self.volume = v.round() as i32;
             self.apply_volume("slider");
@@ -495,6 +492,38 @@ fn paint_icon(p: &egui::Painter, c: Pos2, st: &BarStyle, which: Icon) {
     }
 }
 
+/// What the pointer did on the progress bar, left button only: a right or middle press, drag
+/// or release does not seek (REQ-UX-073, REQ-UX-076: right is no left action).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SeekInput {
+    None,
+    /// Dragged to here: show that time, no seek yet.
+    Drag(Pos2),
+    /// The drag ended (seek to the time shown, or to here).
+    Release(Option<Pos2>),
+    /// Clicked here: seek.
+    Click(Pos2),
+}
+
+fn seek_input(r: &egui::Response) -> SeekInput {
+    let p = r.interact_pointer_pos();
+    if r.drag_stopped_by(egui::PointerButton::Primary) {
+        SeekInput::Release(p)
+    } else if r.dragged_by(egui::PointerButton::Primary) {
+        p.map_or(SeekInput::None, SeekInput::Drag)
+    } else if r.clicked() {
+        p.map_or(SeekInput::None, SeekInput::Click)
+    } else {
+        SeekInput::None
+    }
+}
+
+/// Another button than the left one is down or went up, the left one is not: the egui slider
+/// takes any button, so its change is dropped then.
+fn other_button(p: &egui::PointerState) -> bool {
+    !(p.primary_down() || p.primary_released()) && (p.any_down() || p.any_released())
+}
+
 /// The bar stays shown: paused, ended, a menu is open or the progress bar is dragged.
 fn bar_stays(paused: bool, ended: bool, menu: bool, drag: bool) -> bool {
     paused || ended || menu || drag
@@ -519,6 +548,43 @@ pub(crate) fn fmt_time(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Press at x 100 on a progress bar with `button`, move 100 px in 10 steps, release: what
+    /// `seek_input` gave each frame, and whether `other_button` was true on any frame.
+    fn bar_gesture(button: egui::PointerButton) -> (Vec<SeekInput>, bool) {
+        let ctx = egui::Context::default();
+        let bar = Rect::from_min_max(Pos2::new(0.0, 600.0), Pos2::new(800.0, 620.0));
+        let at = |x: f32| Pos2::new(x, 610.0);
+        let press = |x, pressed| egui::Event::PointerButton { pos: at(x), button, pressed, modifiers: egui::Modifiers::NONE };
+        let mut frames = vec![vec![egui::Event::PointerMoved(at(100.0))], vec![press(100.0, true)]];
+        frames.extend((1..=10).map(|k| vec![egui::Event::PointerMoved(at(100.0 + 10.0 * k as f32))]));
+        frames.push(vec![press(200.0, false)]);
+        frames.push(Vec::new());
+        let (mut out, mut other) = (Vec::new(), false);
+        for (k, events) in frames.into_iter().enumerate() {
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 720.0))), time: Some(k as f64 * 0.016), events, ..Default::default() };
+            let _ = ctx.run_ui(raw, |ui| {
+                let r = ui.interact(bar, Id::unique("seek-bar"), Sense::click_and_drag());
+                out.push(seek_input(&r));
+                other |= ui.input(|i| other_button(&i.pointer));
+            });
+        }
+        (out, other)
+    }
+
+    /// Review F1 (PR #374): a right press dragged 100 px on the progress bar and released does
+    /// not seek and shows no other time; the slider drops its change. The left button drags
+    /// and seeks at the release as before.
+    #[test]
+    fn progress_bar_left_button_only() {
+        let (right, other) = bar_gesture(egui::PointerButton::Secondary);
+        assert!(right.iter().all(|s| *s == SeekInput::None), "{right:?}");
+        assert!(other, "right button: the volume change is dropped");
+        let (left, other) = bar_gesture(egui::PointerButton::Primary);
+        assert!(left.iter().any(|s| matches!(s, SeekInput::Drag(p) if p.x > 150.0)), "{left:?}");
+        assert!(left.iter().any(|s| matches!(s, SeekInput::Release(_))), "{left:?}");
+        assert!(!other, "left button: the volume changes");
+    }
 
     #[test]
     fn time_format() {

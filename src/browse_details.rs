@@ -239,9 +239,15 @@ pub struct ListShown {
 
 /// The episode list and drags (UX-FLICK-SCROLL): `clicks` false drops the clicks of this frame
 /// (a drag ended, or the press stopped a fling); `list` is set to the episode list's rectangle.
+/// Right-click menu (UX-CONTEXT-MENU-BROWSE, REQ-UX-075): `focus` is set to the focused episode
+/// and its line when it is in view and has the keyboard focus (not the 我的清單 button);
+/// `right` to the episode right-clicked in this frame and the pointer.
+#[derive(Default)]
 pub struct EpDrag {
     pub clicks: bool,
     pub list: Option<Rect>,
+    pub focus: Option<(usize, Rect)>,
+    pub right: Option<(usize, Pos2)>,
 }
 
 /// The details page as a panel over the page under it (drawn before, in `area`). `tex`: the
@@ -407,10 +413,20 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
             for (vi, i) in (first..d.episodes.len()).enumerate().take(vis + usize::from(off > 0.0)) {
                 let e = &d.episodes[i];
                 let r = Rect::from_min_size(Pos2::new(list.left(), list.top() + vi as f32 * EP_H - off), Vec2::new(list.width(), EP_H - 6.0));
-                if ui.interact(r.intersect(list), egui::Id::unique(("episode", i)), Sense::click()).clicked() {
+                let resp = ui.interact(r.intersect(list), egui::Id::unique(("episode", i)), Sense::click());
+                if resp.clicked() {
                     hit = Some(Hit::Episode(i));
                 }
+                // The right-click menu of the episode (REQ-UX-075); not a click.
+                if resp.secondary_clicked()
+                    && let Some(p) = resp.interact_pointer_pos()
+                {
+                    drag.right = Some((i, p));
+                }
                 let focused = i == d.ep_focus;
+                if focused && !d.list_focus && list.intersects(r) {
+                    drag.focus = Some((i, r.intersect(list)));
+                }
                 lp.rect_filled(r, RADIUS_EP, if focused { EP_BG_FOCUSED } else { EP_BG });
                 if focused {
                     lp.rect_stroke(r, RADIUS_EP, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
@@ -741,7 +757,7 @@ mod tests {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
             let ep = m.details.as_ref().map_or(0.0, |d| d.ep_top as f32);
-            draw_details(ui, screen, m, &mut |_, _, _| None, ep, &mut EpDrag { clicks: true, list: None }, t);
+            draw_details(ui, screen, m, &mut |_, _, _| None, ep, &mut EpDrag { clicks: true, ..Default::default() }, t);
         });
         // The first pass uploads the font atlas. No renderer applies it here; epaint's debug
         // assert fails when an unapplied TexturesDelta is dropped.

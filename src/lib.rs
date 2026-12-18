@@ -18,6 +18,7 @@ pub mod catalog_cache;
 pub mod catalog_gql;
 pub mod catalog_pinot;
 pub mod cdm;
+pub mod context_menu;
 pub mod disney_auth;
 pub mod disney_catalog;
 pub mod disney_play;

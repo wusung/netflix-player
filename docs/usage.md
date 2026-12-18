@@ -1162,6 +1162,46 @@ tools/headless.sh ./target/release/omniplay browse --fake "$d"
   - log 不印片名。
 - 已知限制：設定 `NFVIEW_INJECT_NET_DELAY` 或 `NFVIEW_FAKE_AUTH_EXPIRED` 時，沒有我的清單按鈕。
 
+### 4.15 右鍵選單
+
+在卡片、詳細頁的集與播放畫面的影片上按右鍵，開啟選單。選單的項目都是現有的功能，也有對應的按鈕或按鍵。版面見 `docs/design/UX-CONTEXT-MENU-BROWSE.md` 與 `docs/design/UX-CONTEXT-MENU-PLAYER.md`。
+
+| 位置 | 項目 | 相同的入口 |
+|---|---|---|
+| 卡片（首頁、各頁的排、繼續觀看、展開的卡片、搜尋結果） | 播放 | 展開卡片的播放鍵 |
+| | 詳細資料 | 點卡片、`Enter` |
+| | 加入我的清單／從我的清單移除 | 展開卡片的我的清單按鈕。服務不支援我的清單時，沒有這一項 |
+| 詳細頁的集 | 播放這一集 | 點這一集 |
+| 播放畫面的影片（視窗與全螢幕） | 暫停／播放 | `Space`、`K`、控制列的播放鍵 |
+| | 音軌與字幕 | `A`、控制列的按鈕 |
+| | 全螢幕／離開全螢幕 | `F`、控制列的全螢幕鍵 |
+| | 返回 | 返回按鈕。獨立的播放視窗（`play`、`test-play`）沒有返回按鈕，和 `Q` 相同，關閉視窗 |
+
+- 其他位置按右鍵，不開選單，也不做其他事。播放畫面的控制列、返回按鈕、面板與其他按鈕都算其他位置。
+- 播放畫面：音軌與字幕面板、速度選單、選集面板、下一集倒數、「還在看嗎」的提示開著時，不開選單。錯誤畫面與片尾畫面也不開。
+- 播放畫面：選單開著時，播放照常進行，控制列與游標不隱藏。按鍵與滾輪交給選單，所以 `Space` 不暫停，`Esc` 只關閉選單。
+- 播放畫面：右鍵不暫停，不算雙擊的 1 下，不拖動視窗或進度條，不改音量。
+- 播放畫面用鍵盤開啟時，選單開在影片畫面的左上角。
+- 鍵盤：焦點在卡片或集上時，按選單鍵或 `Shift`+`F10`。選單開在焦點元件的左上角，第 1 項有焦點。
+- 操作：上鍵、下鍵移動焦點，`Enter` 或左鍵執行。`Esc`、點選單外面、視窗失去焦點時關閉。
+- 點選單外面只關閉選單。點到的卡片或按鈕不動作。
+- 選單開著時，按鍵、文字輸入與滾輪都不交給頁面。關閉後，焦點在開選單前的元件。
+- 選單開著時，在選單上按住左鍵拖動，頁面與排不捲動，正在慣性捲動的排也不停。
+- 選單的右邊或下面放不下時，往左或往上開。
+
+測試：
+
+- `NFVIEW_UI_SCRIPT` 的 `rtap=<x>,<y>`：把滑鼠移到這個位置，按 1 下右鍵。`browse` 與 `test-play` 都可以用。
+- `key=menu`：選單鍵。`key=shift+f10`：`Shift`+`F10`。`key=` 的鍵名前面可以加 `shift+`、`ctrl+`、`alt+`。
+- `window-focus=off`：送出「視窗失去焦點」。`window-focus=on`：送出「視窗取得焦點」。`browse` 與 `test-play` 都可以用。
+- 設 `NFVIEW_UI_LAYOUT=1` 時，log 印：
+  - `[ui] context open at=<card、episode 或 player> items=<項目代號,…>`。卡片與集的代號是 `play`、`details`、`mylist`。播放畫面的代號是 `pause`、`tracks`、`fullscreen`、`back`。
+  - 播放畫面選項目的結果，用現有的行確認：`pause via=context`、`play via=context`、`menu panel open`、`fullscreen=<true|false> via=context`、`back via=context`、`quit via=context`。
+  - `[ui] layout context menu=<x>,<y>,<寬>,<高> anchor=<x>,<y> window=<寬>,<高> via=<mouse 或 key>`。
+  - `[ui] context pick=<項目代號>`。
+  - `[ui] context close reason=<pick、esc、outside、focus 或 reopen>`。`reopen` 是在另 1 個位置按右鍵，開了新的選單。
+  - log 不印片名與 id。
+
 ## 5. 字幕
 
 播放開始時，程式選 `OMNIPLAY_SUB_LANG` 指定的字幕語言。如果沒有設定，程式選 `zh-Hant`（繁體中文）。

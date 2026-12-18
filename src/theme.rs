@@ -1020,6 +1020,51 @@ pub mod player_menu {
     pub const STROKE: f32 = 1.0;
 }
 
+/// Right-click menus (REQ-UX-073, design: `docs/design/UX-CONTEXT-MENU-BROWSE.md` 3). The
+/// same look as the 瀏覽 menu (`home::MENU_*`) and the player panel frame
+/// (`player_menu::FRAME_LINE`); neutral colours only.
+pub mod context_menu {
+    use eframe::egui::Color32;
+
+    // --- 顏色 ---
+    /// Menu background: rgb(30, 30, 30), as the 瀏覽 menu.
+    pub const BG: Color32 = Color32::from_gray(30);
+    /// Menu frame: rgb(70, 70, 70), as the player panel frame.
+    pub const FRAME_LINE: Color32 = Color32::from_gray(70);
+    /// Item text: rgb(255, 255, 255).
+    pub const TEXT: Color32 = Color32::WHITE;
+    /// Background of the item under the mouse: rgba(255, 255, 255, 0.1), as a top bar item.
+    pub const HOVER_BG: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
+    /// Keyboard focus ring of an item: rgb(255, 255, 255) (REQ-STY-010).
+    pub const FOCUS: Color32 = Color32::WHITE;
+
+    // --- 字級 ---
+    /// Item text, as the top bar items.
+    pub const FONT_ITEM: f32 = 16.0;
+
+    // --- 間距 ---
+    /// Frame to the items, as the 瀏覽 menu background.
+    pub const PAD: f32 = 4.0;
+    /// Item text padding left and right, as a top bar item.
+    pub const PAD_X: f32 = 16.0;
+
+    // --- 圓角 ---
+    /// Menu background and frame, as the 瀏覽 menu.
+    pub const RADIUS: f32 = 4.0;
+    /// Item hover background and focus ring, as a 瀏覽 menu item.
+    pub const RADIUS_ITEM: f32 = 4.0;
+
+    // --- 尺寸 ---
+    /// Item height, as a 瀏覽 menu item.
+    pub const ITEM_H: f32 = 36.0;
+    /// Least item width, as a 瀏覽 menu item.
+    pub const MIN_W: f32 = 180.0;
+    /// Focus ring line width (REQ-STY-010).
+    pub const FOCUS_W: f32 = 2.0;
+    /// Frame line width.
+    pub const STROKE: f32 = 1.0;
+}
+
 pub mod player_next {
     use eframe::egui::{self, Color32};
 

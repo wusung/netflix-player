@@ -1162,6 +1162,36 @@ tools/headless.sh ./target/release/omniplay browse --fake "$d"
   - log 不印片名。
 - 已知限制：設定 `NFVIEW_INJECT_NET_DELAY` 或 `NFVIEW_FAKE_AUTH_EXPIRED` 時，沒有我的清單按鈕。
 
+### 4.15 右鍵選單
+
+在卡片與詳細頁的集上按右鍵，開啟選單。選單的項目都是現有的功能，也有對應的按鈕或按鍵。版面見 `docs/design/UX-CONTEXT-MENU-BROWSE.md`。
+
+| 位置 | 項目 | 相同的入口 |
+|---|---|---|
+| 卡片（首頁、各頁的排、繼續觀看、展開的卡片、搜尋結果） | 播放 | 展開卡片的播放鍵 |
+| | 詳細資料 | 點卡片、`Enter` |
+| | 加入我的清單／從我的清單移除 | 展開卡片的我的清單按鈕。服務不支援我的清單時，沒有這一項 |
+| 詳細頁的集 | 播放這一集 | 點這一集 |
+
+- 其他位置按右鍵，不開選單，也不做其他事。
+- 鍵盤：焦點在卡片或集上時，按選單鍵或 `Shift`+`F10`。選單開在焦點元件的左上角，第 1 項有焦點。
+- 操作：上鍵、下鍵移動焦點，`Enter` 或左鍵執行。`Esc`、點選單外面、視窗失去焦點時關閉。
+- 點選單外面只關閉選單。點到的卡片或按鈕不動作。
+- 選單開著時，按鍵、文字輸入與滾輪都不交給頁面。關閉後，焦點在開選單前的元件。
+- 選單的右邊或下面放不下時，往左或往上開。
+
+測試：
+
+- `NFVIEW_UI_SCRIPT` 的 `rtap=<x>,<y>`：把滑鼠移到這個位置，按 1 下右鍵。
+- `key=menu`：選單鍵。`key=shift+f10`：`Shift`+`F10`。`key=` 的鍵名前面可以加 `shift+`、`ctrl+`、`alt+`。
+- `window-focus=off`：送出「視窗失去焦點」。`window-focus=on`：送出「視窗取得焦點」。
+- 設 `NFVIEW_UI_LAYOUT=1` 時，log 印：
+  - `[ui] context open at=<card 或 episode> items=<項目代號,…>`。代號是 `play`、`details`、`mylist`。
+  - `[ui] layout context menu=<x>,<y>,<寬>,<高> anchor=<x>,<y> window=<寬>,<高> via=<mouse 或 key>`。
+  - `[ui] context pick=<項目代號>`。
+  - `[ui] context close reason=<pick、esc、outside、focus 或 reopen>`。`reopen` 是在另 1 個位置按右鍵，開了新的選單。
+  - log 不印片名與 id。
+
 ## 5. 字幕
 
 播放開始時，程式選 `OMNIPLAY_SUB_LANG` 指定的字幕語言。如果沒有設定，程式選 `zh-Hant`（繁體中文）。

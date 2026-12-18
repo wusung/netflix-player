@@ -4024,6 +4024,31 @@ struct App {
     scroll: crate::browse_scroll::Scrolls,
     /// Drag and fling (UX-FLICK-SCROLL).
     flick: crate::browse_scroll::Flick,
+    /// The right-click menu (UX-CONTEXT-MENU-BROWSE, REQ-UX-073 to 075).
+    ctxmenu: crate::context_menu::Host<CtxTarget>,
+    /// A place right-clicked in this frame, and the pointer (`context_frame`).
+    ctx_right: Option<(CtxTarget, Pos2)>,
+    /// The focused place in this frame and its rectangle: the menu key and Shift+F10 open its
+    /// menu at its top left.
+    ctx_focus: Option<(CtxTarget, Rect)>,
+}
+
+/// What a right-click menu is for (UX-CONTEXT-MENU-BROWSE).
+#[derive(Clone, Debug)]
+enum CtxTarget {
+    /// A card: a home or page tile, the open card, or a search result.
+    Card { service: ServiceId, item: TitleRef, at: CardAt },
+    /// Episode `i` of the details page.
+    Episode(usize),
+}
+
+/// Where a card of a right-click menu is: its `details` item clicks it there.
+#[derive(Clone, Copy, Debug)]
+enum CardAt {
+    /// Home row and column (of the shown tab).
+    Home(usize, usize),
+    /// Search group and result.
+    Search(usize, usize),
 }
 
 pub struct Options {
@@ -4123,6 +4148,9 @@ pub fn run(services: Services, opts: Options) -> Result<()> {
                 last_layout: HashMap::new(),
                 scroll: Default::default(),
                 flick: Default::default(),
+                ctxmenu: crate::context_menu::Host::new(std::env::var("NFVIEW_UI_LAYOUT").is_ok_and(|v| v == "1")),
+                ctx_right: None,
+                ctx_focus: None,
             }))
         }),
     )
@@ -4802,8 +4830,8 @@ impl App {
             };
             eprintln!("[browse] t={:.3} script {shown}", self.secs(now));
             match verb {
-                "key" => match Key::ALL.iter().find(|k| k.name().eq_ignore_ascii_case(arg) || format!("{k:?}").eq_ignore_ascii_case(arg)) {
-                    Some(&key) => self.ctx.input_mut(|i| i.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE })),
+                "key" => match key_arg(arg) {
+                    Some((key, modifiers)) => self.ctx.input_mut(|i| i.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers })),
                     None => eprintln!("[browse] script: unknown key {arg}"),
                 },
                 "text" => {
@@ -4832,13 +4860,22 @@ impl App {
                     }
                     None => eprintln!("[browse] script: bad hover {arg}"),
                 },
-                "tap" => match tap_arg(arg) {
+                "tap" | "rtap" => match tap_arg(arg) {
                     Some(pos) => {
-                        self.inject.extend(tap_events(pos));
+                        let button = if verb == "rtap" { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
+                        self.inject.extend(click_events(pos, button));
                         // The events go in at the next frame (`raw_input_hook`): make one now.
                         self.ctx.request_repaint();
                     }
-                    None => eprintln!("[browse] script: bad tap {arg}"),
+                    None => eprintln!("[browse] script: bad {verb} {arg}"),
+                },
+                // The window loses or gets the keyboard focus (UX-CONTEXT-MENU-BROWSE: `reason=focus`).
+                "window-focus" => match arg {
+                    "on" | "off" => {
+                        self.inject.push_back(vec![Event::WindowFocused(arg == "on")]);
+                        self.ctx.request_repaint();
+                    }
+                    _ => eprintln!("[browse] script: bad window-focus {arg}"),
                 },
                 // Drag and touchpad input (UX-FLICK-SCROLL): one group per frame; moves due in
                 // the same frame go into one group (the last position counts).
@@ -5626,6 +5663,10 @@ impl App {
         };
         let (rect, hit, rects) = home::draw_card(ctx, area, &h, &v, now);
         self.card_rect = Some(rect);
+        // A right click on the card (it covers its tile): the card's menu (REQ-UX-074).
+        if let Some(p) = ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary).then(|| i.pointer.interact_pos()).flatten()).filter(|p| rect.contains(*p)) {
+            self.ctx_right = Some((CtxTarget::Card { service: h.service, item: h.item.clone(), at: CardAt::Home(h.row, h.col) }, p));
+        }
         if h.grow(now) < 1.0 {
             ctx.request_repaint();
         } else if !h.full {
@@ -5769,7 +5810,7 @@ impl App {
         let mut row_tops = Vec::new();
         // A card opens only for the mouse on the home rows of this page (REQ-UX-004), not while
         // a drag or fling moves them (UX-FLICK-SCROLL).
-        let hover_ok = ui.is_enabled() && self.model.page() != PageKind::Search && self.model.nav.menu.is_none() && matches!(self.mode, Mode::Browse) && !self.flicking();
+        let hover_ok = ui.is_enabled() && self.model.page() != PageKind::Search && self.model.nav.menu.is_none() && matches!(self.mode, Mode::Browse) && !self.flicking() && !self.ctxmenu.is_open();
         // Drags start on this area, sideways on a row's cards (UX-FLICK-SCROLL).
         self.flick.area = Some(area);
         self.flick.step = tile.x + gap;
@@ -5917,6 +5958,17 @@ impl App {
                         let resp = Self::tile(&mut self.art, ui, area, r, rs.service, t, bar, focused, Some(band.radius_card), egui::Id::unique(("tile", ri, ci)));
                         if resp.clicked() {
                             clicked = Some((ri, ci));
+                        }
+                        // The right-click menu of the card (REQ-UX-074); not a click.
+                        let target = || CtxTarget::Card { service: rs.service, item: t.clone(), at: CardAt::Home(ri, ci) };
+                        if ui.is_enabled()
+                            && resp.secondary_clicked()
+                            && let Some(p) = resp.interact_pointer_pos()
+                        {
+                            self.ctx_right = Some((target(), p));
+                        }
+                        if focused && ui.is_enabled() && area.intersects(r) {
+                            self.ctx_focus = Some((target(), r.intersect(area)));
                         }
                         if hover_ok && resp.hovered() {
                             under = Some(home::Hover { row: ri, col: ci, service: rs.service, item: t.clone(), cw, tile: r, since: now, open: None, full: false });
@@ -6078,8 +6130,21 @@ impl App {
                     let grp = &s.groups[g];
                     for i in r * s.cols..((r + 1) * s.cols).min(grp.results.len()) {
                         let t = Rect::from_min_size(Pos2::new(left + (i % s.cols) as f32 * (TILE_W + GAP), y), Vec2::new(TILE_W, TILE_H));
-                        if Self::tile(&mut self.art, ui, res, t, grp.service, &grp.results[i], progress(&grp.results[i]), s.focus == Some((g, i)), None, egui::Id::unique(("result", g, i))).clicked() {
+                        let focused = s.focus == Some((g, i));
+                        let resp = Self::tile(&mut self.art, ui, res, t, grp.service, &grp.results[i], progress(&grp.results[i]), focused, None, egui::Id::unique(("result", g, i)));
+                        if resp.clicked() {
                             open = Some((g, i));
+                        }
+                        // The right-click menu of the result (REQ-UX-074); not a click.
+                        let target = || CtxTarget::Card { service: grp.service, item: grp.results[i].clone(), at: CardAt::Search(g, i) };
+                        if ui.is_enabled()
+                            && resp.secondary_clicked()
+                            && let Some(p) = resp.interact_pointer_pos()
+                        {
+                            self.ctx_right = Some((target(), p));
+                        }
+                        if focused && ui.is_enabled() && res.intersects(t) {
+                            self.ctx_focus = Some((target(), t.intersect(res)));
                         }
                     }
                 }
@@ -6089,12 +6154,94 @@ impl App {
             self.model.retry("click", now);
         }
         if let Some(f) = open {
-            self.model.search.focus = Some(f);
-            if let Some((service, t)) = self.model.search.result(f) {
-                self.model.open_details(service, t, now);
-            }
+            self.open_result(f, now);
         }
         resp.has_focus()
+    }
+
+    /// A click on search result `f`: focus it and open its details.
+    fn open_result(&mut self, f: (usize, usize), now: Instant) {
+        self.model.search.focus = Some(f);
+        if let Some((service, t)) = self.model.search.result(f) {
+            self.model.open_details(service, t, now);
+        }
+    }
+
+    /// A right-click menu may open: the page of the browse window, nothing over it
+    /// (REQ-UX-073: not under the profile menu, the service screens, the re-login screen, the
+    /// 瀏覽 menu, the next-episode transition, a start or the player).
+    fn menu_ok(&self) -> bool {
+        matches!(self.mode, Mode::Browse)
+            && self.flow.transit.is_none()
+            && self.profiles.menu.is_none()
+            && self.set.dialog.is_none()
+            && self.model.relogin.is_none()
+            && self.model.nav.menu.is_none()
+    }
+
+    /// The items of the menu of `t` (REQ-UX-074, 075): each one an existing function.
+    /// `mylist` only when the service can change my list, its text by the current state.
+    fn context_items(&self, t: &CtxTarget) -> Vec<crate::context_menu::Item> {
+        use crate::context_menu::Item;
+        match t {
+            CtxTarget::Card { service, item, .. } => {
+                let mut v = vec![Item::new("play", "播放"), Item::new("details", "詳細資料")];
+                // The REQ-UX-074 (c) texts: the remove text names the list (the button says
+                // only 移除 next to the list icon).
+                if let Some(b) = self.model.list_button(&key(*service, &item.id)) {
+                    v.push(Item::new("mylist", if b.in_list { "從我的清單移除" } else { home::LIST_ADD }));
+                }
+                v
+            }
+            CtxTarget::Episode(_) => vec![Item::new("play", "播放這一集")],
+        }
+    }
+
+    /// The right-click menu after the page was drawn: open it on a right click or on the menu
+    /// key, draw it, run the item clicked (UX-CONTEXT-MENU-BROWSE).
+    fn context_frame(&mut self, screen: Rect, now: Instant) {
+        let ok = self.menu_ok();
+        if let Some((t, p)) = self.ctx_right.take().filter(|_| ok) {
+            let items = self.context_items(&t);
+            let at = if matches!(t, CtxTarget::Episode(_)) { "episode" } else { "card" };
+            self.ctxmenu.open(&self.ctx, at, items, p, screen, false, t);
+        }
+        if self.ctxmenu.take_key_open()
+            && ok
+            && let Some((t, r)) = self.ctx_focus.take()
+        {
+            let items = self.context_items(&t);
+            let at = if matches!(t, CtxTarget::Episode(_)) { "episode" } else { "card" };
+            self.ctxmenu.open(&self.ctx, at, items, r.min, screen, true, t);
+        }
+        if let Some((t, code)) = self.ctxmenu.draw(&self.ctx) {
+            self.context_pick(t, code, now);
+        }
+        self.ctxmenu.end_frame(&self.ctx);
+    }
+
+    /// Run item `code` of the menu of `t`: the same function as its existing button or key.
+    fn context_pick(&mut self, t: CtxTarget, code: &str, now: Instant) {
+        match (t, code) {
+            // The play and 我的清單 buttons of the open card (REQ-UX-004, 007).
+            (CtxTarget::Card { service, item, .. }, "play") => self.model.card_press(service, item, home::CardHit::Play, now),
+            (CtxTarget::Card { service, item, .. }, "mylist") => self.model.card_press(service, item, home::CardHit::MyList, now),
+            // A click on the card (REQ-BRW-020); the same title when the row changed since.
+            (CtxTarget::Card { service, item, at }, "details") => {
+                let same = match at {
+                    CardAt::Home(r, c) => self.model.home.rows.get(r).and_then(|x| x.row.items.get(c)).is_some_and(|x| x.id == item.id),
+                    CardAt::Search(g, i) => self.model.search.result((g, i)).is_some_and(|(_, x)| x.id == item.id),
+                };
+                match at {
+                    CardAt::Home(r, c) if same => self.model.click_home(r, c, now),
+                    CardAt::Search(g, i) if same => self.open_result((g, i), now),
+                    _ => self.model.open_details(service, item, now),
+                }
+            }
+            // A click on the episode (REQ-BRW-022).
+            (CtxTarget::Episode(i), "play") => self.model.request_play(Some(i), now),
+            _ => {}
+        }
     }
 }
 
@@ -6120,9 +6267,12 @@ impl eframe::App for App {
             raw.events.extend(group);
             ctx.request_repaint();
         }
+        // The right-click menu: presses outside it, the window focus, the wheel.
+        self.ctxmenu.raw_input(&mut raw.events);
         // `Tab` on the details page and an open card moves the app's focus (UX-MYLIST): egui
-        // does not see it, so it puts no focus of its own on a widget.
-        if matches!(self.mode, Mode::Browse) && self.flow.transit.is_none() && (self.model.page() == PageKind::Details || self.card_full()) {
+        // does not see it, so it puts no focus of its own on a widget. Not under the
+        // right-click menu (it takes all keys).
+        if matches!(self.mode, Mode::Browse) && self.flow.transit.is_none() && !self.ctxmenu.is_open() && (self.model.page() == PageKind::Details || self.card_full()) {
             raw.events.retain(|e| match e {
                 Event::Key { key: Key::Tab, pressed, modifiers, .. } if !modifiers.ctrl && !modifiers.alt && !modifiers.command => {
                     if *pressed {
@@ -6174,6 +6324,16 @@ impl eframe::App for App {
         {
             self.transit_fail(format!("下一季的集數沒有載入（{e}）"), now);
         }
+        // The right-click menu takes the keys first (REQ-UX-073).
+        let can = self.menu_ok();
+        if !can {
+            self.ctxmenu.close(crate::context_menu::Reason::Focus);
+        }
+        if let Some((t, code)) = self.ctxmenu.keys(&self.ctx, can) {
+            self.context_pick(t, code, now);
+        }
+        self.ctx_right = None;
+        self.ctx_focus = None;
         self.scrolled_input(now);
 
         self.art.frame += 1;
@@ -6249,9 +6409,15 @@ impl eframe::App for App {
                     {
                         eprintln!("{}", crate::browse_scroll::log_line("details", f, crate::theme::detail::EP_H));
                     }
-                    let mut drag = details::EpDrag { clicks: !self.flick.no_click, list: None };
+                    let mut drag = details::EpDrag { clicks: !self.flick.no_click, ..Default::default() };
                     let list = details::draw_details(ui, area, &mut self.model, &mut tex, self.scroll.ep.pos(now), &mut drag, now);
                     self.flick.ep = drag.list;
+                    if let Some((i, p)) = drag.right {
+                        self.ctx_right = Some((CtxTarget::Episode(i), p));
+                    }
+                    if let Some((i, r)) = drag.focus {
+                        self.ctx_focus = Some((CtxTarget::Episode(i), r));
+                    }
                     if self.layout_log
                         && let (Some(l), Some(d)) = (list, self.model.details.as_ref())
                     {
@@ -6267,6 +6433,7 @@ impl eframe::App for App {
         if !transit {
             self.relogin_screen(ui, full, now);
         }
+        self.context_frame(full, now);
         if !self.card_frame {
             self.close_card("page", now);
         }
@@ -6425,11 +6592,35 @@ fn expand(t: Duration, a: &str) -> Option<Option<Vec<(Duration, String)>>> {
     None
 }
 
-/// The input of `tap=` at `pos`, one group per frame: move there (so the widgets under the
-/// mouse are known, and the hidden control bar shows), press, release.
-fn tap_events(pos: Pos2) -> [Vec<Event>; 3] {
-    let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-    [vec![Event::PointerMoved(pos)], vec![button(true)], vec![button(false)]]
+/// The input of `tap=` (primary button) and `rtap=` (secondary, lead decision 121) at `pos`,
+/// one group per frame: move there (so the widgets under the mouse are known, and the hidden
+/// control bar shows), press, release.
+fn click_events(pos: Pos2, button: egui::PointerButton) -> [Vec<Event>; 3] {
+    let press = |pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+    [vec![Event::PointerMoved(pos)], vec![press(true)], vec![press(false)]]
+}
+
+/// The key of `key=<name>`: an egui key name or variant, any case; before it, modifiers
+/// `shift+`, `ctrl+`, `alt+` (`key=shift+f10`, UX-CONTEXT-MENU-BROWSE).
+fn key_arg(arg: &str) -> Option<(Key, Modifiers)> {
+    let find = |n: &str| Key::ALL.iter().copied().find(|k| k.name().eq_ignore_ascii_case(n) || format!("{k:?}").eq_ignore_ascii_case(n));
+    if let Some(k) = find(arg) {
+        return Some((k, Modifiers::NONE));
+    }
+    let (mods, name) = arg.rsplit_once('+')?;
+    let mut m = Modifiers::NONE;
+    for x in mods.split('+') {
+        match x.trim().to_ascii_lowercase().as_str() {
+            "shift" => m.shift = true,
+            "ctrl" => {
+                m.ctrl = true;
+                m.command = true;
+            }
+            "alt" => m.alt = true,
+            _ => return None,
+        }
+    }
+    Some((find(name.trim())?, m))
 }
 
 /// `NFVIEW_UI_SCRIPT`: `<secs>:<action>` items separated by `;`, time since the window opened
@@ -6440,8 +6631,11 @@ fn tap_events(pos: Pos2) -> [Vec<Event>; 3] {
 /// - `click=<row>,<col>`: click a home tile.
 /// - `wheel=<n>`: `n` wheel notches (negative: down), -100 to 100.
 /// - `hwheel=<n>`: `n` horizontal wheel notches (negative: right, egui's sign), -100 to 100.
+/// - `key=<mod>+<name>`: the key with modifiers `shift`, `ctrl`, `alt` (`key=shift+f10`).
 /// - `tap=<x>,<y>`: move the mouse to `x`,`y` (points, as in the `[ui] layout` line), then
 ///   press and release the primary button there, one frame each (for the playback screen).
+/// - `rtap=<x>,<y>`: the same with the secondary button (right-click menu, lead decision 121).
+/// - `window-focus=<on|off>`: the window gets or loses the keyboard focus.
 /// - `hover=<x>,<y>`: move the mouse to `x`,`y` only (the row arrows show, UX-HOME).
 /// - `size=<w>,<h>`: resize the window to `w` x `h` points (200 or more each), for the 瀏覽
 ///   menu of a narrow top bar (UX-NAV-BAR2). Not narrower than `home::bar_min_width`.
@@ -6622,6 +6816,9 @@ mod tests {
             last_layout: HashMap::new(),
             scroll: Default::default(),
             flick: Default::default(),
+            ctxmenu: Default::default(),
+            ctx_right: None,
+            ctx_focus: None,
         };
         (app, tx, entered)
     }
@@ -8647,10 +8844,29 @@ mod tests {
             assert_eq!(tap_arg(bad), None, "{bad}");
         }
         let p = Pos2::new(10.0, 20.0);
-        let [moved, press, release] = tap_events(p);
+        let [moved, press, release] = click_events(p, egui::PointerButton::Primary);
         assert!(matches!(moved[..], [Event::PointerMoved(q)] if q == p));
         assert!(matches!(press[..], [Event::PointerButton { pos, pressed: true, .. }] if pos == p));
         assert!(matches!(release[..], [Event::PointerButton { pos, pressed: false, .. }] if pos == p));
+        // `rtap=` (lead decision 121): the same with the secondary button.
+        let [_, press, release] = click_events(p, egui::PointerButton::Secondary);
+        assert!(matches!(press[..], [Event::PointerButton { button: egui::PointerButton::Secondary, pressed: true, .. }]));
+        assert!(matches!(release[..], [Event::PointerButton { button: egui::PointerButton::Secondary, pressed: false, .. }]));
+    }
+
+    /// `key=`: names as before, and modifiers before the name (`shift+f10`, UX-CONTEXT-MENU-BROWSE).
+    #[test]
+    fn script_key_modifiers() {
+        assert_eq!(key_arg("down"), Some((Key::ArrowDown, Modifiers::NONE)));
+        assert_eq!(key_arg("Menu"), Some((Key::Menu, Modifiers::NONE)));
+        assert_eq!(key_arg("plus"), Some((Key::Plus, Modifiers::NONE)));
+        let (k, m) = key_arg("shift+f10").unwrap();
+        assert_eq!((k, m.shift, m.ctrl, m.alt), (Key::F10, true, false, false));
+        let (k, m) = key_arg("ctrl+alt+q").unwrap();
+        assert_eq!((k, m.shift, m.ctrl, m.alt), (Key::Q, false, true, true));
+        for bad in ["", "nokey", "super+f10", "shift+", "shift+nokey"] {
+            assert_eq!(key_arg(bad), None, "{bad}");
+        }
     }
 
     #[test]

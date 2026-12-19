@@ -16,6 +16,18 @@ use std::sync::{Arc, RwLock, RwLockReadGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36";
+/// The `profiles` of the manifest request (also the trailer manifest, `trailer::manifest_body`).
+pub const MANIFEST_PROFILES: [&str; 19] = [
+    "heaac-2-dash", "heaac-2hq-dash", "BIF240", "BIF320",
+    "playready-h264mpl30-dash", "playready-h264mpl31-dash", "playready-h264mpl40-dash",
+    "playready-h264hpl22-dash", "playready-h264hpl30-dash", "playready-h264hpl31-dash", "playready-h264hpl40-dash",
+    "h264mpl30-dash-playready-prk-qc", "h264mpl31-dash-playready-prk-qc", "h264mpl40-dash-playready-prk-qc",
+    "webvtt-lssdh-ios8",
+    "vp9-profile0-L21-dash-cenc", "vp9-profile0-L30-dash-cenc", "vp9-profile0-L31-dash-cenc", "vp9-profile0-L40-dash-cenc",
+];
+
+/// The trailer manifest (lead decision 127): plain JSON, no MSL.
+const EP_TRAILER_MANIFEST: &str = "https://www.netflix.com/playapi/cadmium/manifest/1";
 const EP_MANIFEST: &str = "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest/1";
 pub const BROWSE_URL: &str = "https://www.netflix.com/browse";
 const EP_LICENSE: &str = "https://www.netflix.com/nq/msl_v1/cadmium/pbo_licenses/%5E1.0.0/router";
@@ -513,18 +525,12 @@ impl Msl {
         Ok(result)
     }
 
-    pub fn manifest(&self, viewable_id: u64, challenge: &[u8], session_id: &str, xid: &str) -> Result<Value> {
-        let profiles = vec![
-            "heaac-2-dash", "heaac-2hq-dash", "BIF240", "BIF320",
-            "playready-h264mpl30-dash", "playready-h264mpl31-dash", "playready-h264mpl40-dash",
-            "playready-h264hpl22-dash", "playready-h264hpl30-dash", "playready-h264hpl31-dash", "playready-h264hpl40-dash",
-            "h264mpl30-dash-playready-prk-qc", "h264mpl31-dash-playready-prk-qc", "h264mpl40-dash-playready-prk-qc",
-            "webvtt-lssdh-ios8",
-            "vp9-profile0-L21-dash-cenc", "vp9-profile0-L30-dash-cenc", "vp9-profile0-L31-dash-cenc", "vp9-profile0-L40-dash-cenc",
-        ];
-        let ch = B64.encode(challenge);
+    /// The `params` of the manifest request without its license parts (`challenge`,
+    /// `challenges`, `licenseType`): shared with the trailer manifest (`trailer::manifest_body`).
+    fn base_params(&self, viewable_id: u64) -> Value {
+        let profiles = MANIFEST_PROFILES;
         let s = self.site();
-        let params = json!({
+        json!({
             "type": "standard",
             "manifestVersion": "v2",
             "viewableId": viewable_id,
@@ -559,13 +565,37 @@ impl Msl {
             "supportsAdBreakHydration": true,
             "liveMetadataFormat": "INDEXED_SEGMENT_TEMPLATE",
             "useBetterTextUrls": true,
-            "profileGroups": [{"name": "default", "profiles": profiles}],
-            "challenge": ch,
-            "challenges": {"default": [{"drmSessionId": session_id, "clientTime": now(), "challengeBase64": ch, "xid": xid}]},
-            "licenseType": "standard"
-        });
-        drop(s);
+            "profileGroups": [{"name": "default", "profiles": profiles}]
+        })
+    }
+
+    pub fn manifest(&self, viewable_id: u64, challenge: &[u8], session_id: &str, xid: &str) -> Result<Value> {
+        let ch = B64.encode(challenge);
+        let mut params = self.base_params(viewable_id);
+        params["challenge"] = json!(ch);
+        params["challenges"] = json!({"default": [{"drmSessionId": session_id, "clientTime": now(), "challengeBase64": ch, "xid": xid}]});
+        params["licenseType"] = json!("standard");
         self.request("manifest", EP_MANIFEST, "prefetch/licensedManifest", "licensedManifest", params, "")
+    }
+
+    /// The trailer manifest (UX-TRAILER-BTN, lead decision 127): the web client's plain JSON
+    /// `POST /playapi/cadmium/manifest/1` (no MSL, no `licensed`). Body and query string:
+    /// `trailer::manifest_body`, `trailer::query`. Returns the `result` of the reply. The
+    /// challenge is not logged; an error names the status and the reply's top keys only.
+    pub fn trailer_manifest(&self, trailer_id: u64, main_id: u64, challenge: &[u8]) -> Result<Value> {
+        let (locale, q) = {
+            let s = self.site();
+            (s.locale.clone(), crate::trailer::query(main_id, &s.build_identifier, &s.browser_version, &s.os_name, &s.os_version))
+        };
+        let id = (SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() / 10) as u64;
+        let body = crate::trailer::manifest_body(&self.base_params(trailer_id), trailer_id, &locale, id, &B64.encode(challenge));
+        let agent = http_agent(HTTP_READ_TIMEOUT);
+        let resp = match http_post(&agent, "trailer manifest", &format!("{EP_TRAILER_MANIFEST}{q}"), &body.to_string(), &self.cookies) {
+            Ok(r) => r,
+            // The status only: the reply body is not logged.
+            Err(e) => bail!("{}", e.to_string().split(':').take(2).collect::<Vec<_>>().join(":")),
+        };
+        crate::trailer::read_reply(&resp)
     }
 
     /// Returns (license bytes, releaseLicense href).

@@ -1,0 +1,10 @@
+{"titles": [
+{"id": 89401, "kind": "movie", "title": "預告測試電影 不加密", "synopsis": "虛構的測試電影，用來檢查詳細頁的「預告及更多資訊」區塊（UX-TRAILER-BTN）。預告是沒有加密的公開測試內容。", "year": 2026, "maturity": "普遍級", "runtime_s": 5400, "credits_offset_s": 5200, "poster": "posters/p10.png", "backdrop": "backdrops/b1.png", "trailer": {"id": 90089401, "content": "clear"}},
+{"id": 89402, "kind": "movie", "title": "預告測試電影 有加密", "synopsis": "虛構的測試電影，用來檢查有加密訊號的預告（UX-TRAILER-BTN）。預告是 Sintel（Widevine）。", "year": 2026, "maturity": "普遍級", "runtime_s": 5400, "credits_offset_s": 5200, "poster": "posters/p11.png", "backdrop": "backdrops/b1.png", "trailer": {"id": 90089402, "content": "encrypted"}},
+{"id": 89403, "kind": "movie", "title": "預告測試電影 沒有預告", "synopsis": "虛構的測試電影，沒有預告 id：詳細頁沒有預告區塊（UX-TRAILER-BTN）。", "year": 2026, "maturity": "普遍級", "runtime_s": 5400, "credits_offset_s": 5200, "poster": "posters/p09.png", "backdrop": "backdrops/b1.png"},
+{"id": 89404, "kind": "show", "title": "預告測試影集 不加密", "synopsis": "虛構的測試影集，預告區塊在集數清單的下面（UX-TRAILER-BTN）。", "year": 2026, "maturity": "普遍級", "runtime_s": null, "poster": "posters/p08.png", "backdrop": "backdrops/b2.png", "trailer": {"id": 90089404, "content": "clear"}, "seasons": [{"id": 89441, "number": 1, "short_name": "第 1 季", "episodes": [
+ {"id": 89404101, "number": 1, "title": "第 1 集：預告 1-1", "runtime_s": 2700, "credits_offset_s": 2580, "still": "posters/p06.png", "synopsis": "虛構的第 1 集簡介（UX-TRAILER-BTN）。"},
+ {"id": 89404102, "number": 2, "title": "第 2 集：預告 1-2", "runtime_s": 2700, "credits_offset_s": 2580, "still": "posters/p07.png", "synopsis": "虛構的第 2 集簡介（UX-TRAILER-BTN）。"},
+ {"id": 89404103, "number": 3, "title": "第 3 集：預告 1-3", "runtime_s": 2700, "credits_offset_s": 2580, "still": "posters/p08.png", "synopsis": "虛構的第 3 集簡介（UX-TRAILER-BTN）。"}
+]}]}
+]}

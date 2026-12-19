@@ -17,6 +17,10 @@
 //! - 我的清單 button (UX-MYLIST, REQ-UX-007): right of the play button, "加入我的清單" or "移除"
 //!   (`browse_home::ListButton`), only for a service with a my list. `Tab` moves the keyboard
 //!   focus between the two buttons (a ring on the focused one), `Enter` presses the focused one.
+//! - 預告及更多資訊 (UX-TRAILER-BTN, REQ-UX-072): when the details have a trailer id, a section
+//!   with one item (a 242x137 thumbnail and its title) under the synopsis of a movie, or under the
+//!   episode list of a show. A click, or `Tab` to it and `Enter`, plays the trailer
+//!   (`Model::trailer_press`, `crate::trailer`). No trailer id: no section, no space.
 //! - Neutral colours and text only (REQ-UX-050).
 
 use crate::browse::{error_box, status, DetailsState, Load, Model};
@@ -30,7 +34,8 @@ use std::time::Instant;
 // Style constants (colours, font sizes, margins, radii, sizes) live in `theme::detail`.
 use crate::theme::detail::{
     ACCENT, BACKDROP_TINT, DIM, EP_BG, EP_BG_FOCUSED, EP_H, FONT_EP_LEN, FONT_EP_NUM, FONT_EP_SYNOPSIS, FONT_EP_TITLE, FONT_HEADING, FONT_KEYS, FONT_META, FONT_PLAY, FONT_SEASON, FONT_STATUS,
-    FONT_SYNOPSIS, FONT_TITLE, HEADER_BG, HEADER_H, HEADER_SHADE, LIST_GAP, MARGIN, PANEL_BG, PANEL_W, RADIUS_BUTTON_FOCUS, RADIUS_EP, RADIUS_HEADER, RADIUS_PANEL, RADIUS_STILL, SCRIM, STILL_BG, STILL_H, STILL_W, TRACK,
+    FONT_SYNOPSIS, FONT_TITLE, FONT_TRAILER_HEADING, FONT_TRAILER_TITLE, HEADER_BG, HEADER_H, HEADER_SHADE, LIST_GAP, MARGIN, PANEL_BG, PANEL_W, RADIUS_BUTTON_FOCUS, RADIUS_EP, RADIUS_HEADER,
+    RADIUS_PANEL, RADIUS_STILL, SCRIM, STILL_BG, STILL_H, STILL_W, TRACK, TRAILER_GAP, TRAILER_H, TRAILER_HEADING_H, TRAILER_SECTION_H, TRAILER_TITLE_GAP, TRAILER_TITLE_H, TRAILER_W,
 };
 
 /// The episode of the play button (REQ-UX-011), from the episodes of one season.
@@ -202,6 +207,7 @@ enum Hit {
     List,
     Season(usize),
     Episode(usize),
+    Trailer,
 }
 
 /// The 16:9 `uv` that covers `r` (cut at the top and bottom, or at the sides).
@@ -242,6 +248,29 @@ pub struct ListShown {
 pub struct EpDrag {
     pub clicks: bool,
     pub list: Option<Rect>,
+    /// Set to the trailer item's rectangle when it is drawn (UX-TRAILER-BTN, the layout line).
+    pub trailer: Option<Rect>,
+}
+
+/// The "預告及更多資訊" section from `top` (UX-TRAILER-BTN): heading, then one item, a
+/// thumbnail (no image: the placeholder with a play mark) and its title. `focused`: the
+/// keyboard focus ring. Returns the item's rectangle and whether it was clicked.
+fn draw_trailer(ui: &mut egui::Ui, left: f32, top: f32, focused: bool) -> (Rect, bool) {
+    let p = ui.painter().clone();
+    let y = top + TRAILER_GAP;
+    p.text(Pos2::new(left, y + TRAILER_HEADING_H / 2.0), Align2::LEFT_CENTER, "預告及更多資訊", FontId::proportional(FONT_TRAILER_HEADING), Color32::WHITE);
+    let thumb = Rect::from_min_size(Pos2::new(left, y + TRAILER_HEADING_H + TRAILER_GAP), Vec2::new(TRAILER_W, TRAILER_H));
+    let item = Rect::from_min_max(thumb.min, Pos2::new(thumb.right(), thumb.bottom() + TRAILER_TITLE_GAP + TRAILER_TITLE_H));
+    let clicked = ui.interact(item, egui::Id::unique("details-trailer"), Sense::click()).clicked();
+    p.rect_filled(thumb, RADIUS_STILL, STILL_BG);
+    // A play mark in the middle (neutral colours, no logo).
+    let c = thumb.center();
+    p.add(egui::Shape::convex_polygon(vec![Pos2::new(c.x - 12.0, c.y - 16.0), Pos2::new(c.x + 16.0, c.y), Pos2::new(c.x - 12.0, c.y + 16.0)], Color32::WHITE, Stroke::NONE));
+    p.text(Pos2::new(left, thumb.bottom() + TRAILER_TITLE_GAP), Align2::LEFT_TOP, "預告片", FontId::proportional(FONT_TRAILER_TITLE), Color32::WHITE);
+    if focused {
+        p.rect_stroke(item.expand(4.0), RADIUS_BUTTON_FOCUS, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
+    }
+    (item, clicked)
 }
 
 /// The details page as a panel over the page under it (drawn before, in `area`). `tex`: the
@@ -292,9 +321,12 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
             if ui.put(r, egui::Button::new(egui::RichText::new(lb.label()).size(FONT_PLAY))).clicked() {
                 hit = Some(Hit::List);
             }
-            // The keyboard focus (`Tab`): a ring on the play button or on this one.
-            let ring = if d.list_focus { r } else { b };
-            ui.painter().rect_stroke(ring, RADIUS_BUTTON_FOCUS, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
+            // The keyboard focus (`Tab`): a ring on the play button or on this one (none here
+            // while the trailer item has it).
+            let ring = if d.list_focus { Some(r) } else { (!d.trailer_focus).then_some(b) };
+            if let Some(ring) = ring {
+                ui.painter().rect_stroke(ring, RADIUS_BUTTON_FOCUS, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
+            }
             shown = Some(ListShown { rect: r, button: lb, focused: d.list_focus });
             right = r.right();
         }
@@ -353,7 +385,15 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     let g = ui.fonts_mut(|f| f.layout_job(job));
     p.galley(Pos2::new(left, y), g.clone(), Color32::WHITE);
     y += g.size().y + 16.0;
+    let trailer = x.trailer_id.is_some();
     if d.item.kind != Kind::Show {
+        if trailer {
+            let (r, clicked) = draw_trailer(ui, left, y - 16.0, d.trailer_focus);
+            drag.trailer = Some(r);
+            if clicked {
+                hit = Some(Hit::Trailer);
+            }
+        }
         return apply(m, hit, None, now, shown);
     }
 
@@ -385,7 +425,16 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
         _ => {}
     }
     y += 44.0;
-    let list = Rect::from_min_max(Pos2::new(left, y), Pos2::new(panel.right() - MARGIN, panel.bottom() - 8.0));
+    // The trailer section under the list (REQ-UX-072): the list ends above it.
+    let below = if trailer { TRAILER_SECTION_H } else { 0.0 };
+    let list = Rect::from_min_max(Pos2::new(left, y), Pos2::new(panel.right() - MARGIN, (panel.bottom() - 8.0 - below).max(y + EP_H)));
+    if trailer {
+        let (r, clicked) = draw_trailer(ui, left, list.bottom(), d.trailer_focus);
+        drag.trailer = Some(r);
+        if clicked {
+            hit = Some(Hit::Trailer);
+        }
+    }
     let vis = ((list.height() / EP_H) as usize).max(1);
     match &d.ep_load {
         Some(Load::Loading) => {
@@ -467,6 +516,7 @@ fn apply(m: &mut Model, hit: Option<Hit>, vis: Option<usize>, now: Instant, show
             }
         }
         Some(Hit::Episode(i)) => m.request_play(Some(i), now),
+        Some(Hit::Trailer) => m.trailer_press(now),
         None => {}
     }
     shown
@@ -741,7 +791,7 @@ mod tests {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
             let ep = m.details.as_ref().map_or(0.0, |d| d.ep_top as f32);
-            draw_details(ui, screen, m, &mut |_, _, _| None, ep, &mut EpDrag { clicks: true, list: None }, t);
+            draw_details(ui, screen, m, &mut |_, _, _| None, ep, &mut EpDrag { clicks: true, list: None, trailer: None }, t);
         });
         // The first pass uploads the font atlas. No renderer applies it here; epaint's debug
         // assert fails when an unapplied TexturesDelta is dropped.

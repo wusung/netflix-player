@@ -184,6 +184,10 @@ pub struct Details {
     pub backdrop: Option<Image>,
     /// A show: the episode the service plays next (UX-DETAILS, REQ-UX-011). None: not known.
     pub current_episode: Option<EpisodeRef>,
+    /// The trailer id (UX-TRAILER-BTN, REQ-UX-072, lead decision 119): Netflix Falcor
+    /// `promoVideo.id` of the details request. None: no trailer (the details page shows no
+    /// "預告及更多資訊" section). Never logged.
+    pub trailer_id: Option<String>,
 }
 
 /// An episode named by a show (`Details::current_episode`).
@@ -999,7 +1003,7 @@ impl Catalog {
         };
         let fields = [
             "title", "summary", "synopsis", "releaseYear", "maturity", "runtime", "seasonCount", "episodeCount",
-            "bookmarkPosition", "creditsOffset", "requestId", "trackIds",
+            "bookmarkPosition", "creditsOffset", "requestId", "trackIds", "promoVideo",
         ];
         // `current`: the show's current episode (UX-DETAILS). **[不確定]** The web client asks for
         // `["videos",<id>,"current",...]` (docs/qa/R-UXDATA-obs.md line 109); its `summary` is
@@ -1041,6 +1045,7 @@ impl Catalog {
             track_id: num(tracks.and_then(|t| t.get(track_key))),
             backdrop: image(&g, v, "boxarts", BACKDROP),
             current_episode: (kind == Kind::Show).then(|| current_episode(&g, v)).flatten(),
+            trailer_id: promo_video_id(field(&g, v, "promoVideo")),
         };
         self.store(epoch, |st, at| {
             st.details.insert(id, Cached { at, value: d.clone() });
@@ -1570,6 +1575,14 @@ fn str_field(g: &Value, v: &Value, k: &str) -> String {
 fn num(v: Option<&Value>) -> Option<u64> {
     let v = v?;
     v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+}
+
+/// The trailer id of a Falcor `promoVideo` value (UX-TRAILER-BTN, lead decision 119): its `id`,
+/// a positive whole number. **[不確定]** The value's shape in the Falcor reply is not observed
+/// yet (the field name comes from the reference add-on, `docs/catalog/api.md` 2.5); anything
+/// else is no trailer.
+fn promo_video_id(v: Option<&Value>) -> Option<String> {
+    num(v?.get("id")).filter(|&n| n > 0).map(|n| n.to_string())
 }
 
 /// A non-negative count or time in seconds (-1 and missing: None).
@@ -2941,6 +2954,7 @@ mod tests {
     fn details_movie_and_episode() {
         let t = fake(|p| {
             let id = p[0][1][0].as_u64().unwrap();
+            assert!(p[0][2].as_array().unwrap().contains(&json!("promoVideo")), "the trailer id in the same request (lead decision 119)");
             assert_eq!(p[1], json!(["videos", [id], "boxarts", "_1920x1080", "jpg"]));
             let kind = if id == 11111111 { "movie" } else { "episode" };
             ok(json!({"videos": {id.to_string(): {
@@ -2954,6 +2968,8 @@ mod tests {
                 "creditsOffset": atom(json!(5200)),
                 "requestId": atom(json!("req-1")),
                 "trackIds": atom(json!({"trackId_jaw": 14170286, "trackId_jawEpisode": 14170289})),
+                // UX-TRAILER-BTN: the movie has a trailer id; the episode's is not a number (no trailer).
+                "promoVideo": atom(if id == 11111111 { json!({"id": 81000001, "computeId": "c-1"}) } else { json!({"id": "not-a-number"}) }),
                 "boxarts": {"_1920x1080": {"jpg": atom(json!({"url": "https://example.invalid/big.jpg?x=1"}))}}
             }}}))
         });
@@ -2977,9 +2993,11 @@ mod tests {
                 track_id: Some(14170286),
                 backdrop: Some(Image { url: "https://example.invalid/big.jpg?x=1".into(), width: 1920, height: 1080 }),
                 current_episode: None,
+                trailer_id: Some("81000001".into()),
             }
         );
-        assert_eq!(t.cat.details(22222301).unwrap().track_id, Some(14170289), "episode track id");
+        let e = t.cat.details(22222301).unwrap();
+        assert_eq!((e.track_id, e.trailer_id), (Some(14170289), None), "episode track id; a promoVideo id that is no number: no trailer");
         // Unknown id: no data.
         let t2 = fake(|_| ok(json!({"videos": {}})));
         assert_eq!(t2.cat.details(1), Err(CatalogError::Api("no data for video 1".into())));
@@ -4501,6 +4519,7 @@ mod tests {
             track_id: None,
             backdrop: None,
             current_episode: None,
+            trailer_id: None,
         };
         t.cat.store(epoch, |st, at| {
             st.details.insert(1, Cached { at, value: d.clone() });

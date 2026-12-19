@@ -33,6 +33,7 @@ use omniplay::disney_catalog::{self, DisneyCatalog};
 use omniplay::disney_play::{self, Account};
 use omniplay::msl::{self, Cookies, Msl, Site};
 use omniplay::service::{NavPage, PageError, Profile, ProfileError, Res, Secret, ServiceId, TitleKey};
+use omniplay::trailer::{self, TrailerOpener};
 use omniplay::{events, netdelay, netflix, playreport, poster, testcontent};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -94,7 +95,10 @@ pub fn run(args: &[String]) -> Result<()> {
             let f = Arc::new(f);
             let fc = f.clone();
             let opener: Opener = Arc::new(move |key: &TitleKey| fake_open(key, fc.content(&key.id) == Some("angel"), opacity));
-            services.insert(ServiceId::Netflix, Service { source: f, opener: Some(opener) });
+            // UX-TRAILER-BTN: the fake trailers play public test content (`trailer::fake_open`).
+            let ft = f.clone();
+            let trailer: TrailerOpener = Arc::new(move |key: &TitleKey, _title: &TitleKey| trailer::fake_open(ft.trailer_content(&key.id), opacity));
+            services.insert(ServiceId::Netflix, Service { source: f, opener: Some(opener), trailer: Some(trailer) });
             auth.insert(ServiceId::Netflix, fake_auth(netflix_login_file(), &base, ServiceId::Netflix));
             // `--fake-delay-ms` is for the Netflix fake only; `--fake-fail disney.<op>:..` for the Disney+ fake.
             if let Some(mut d) = FakeSource::load_disney(&dir)? {
@@ -105,7 +109,8 @@ pub fn run(args: &[String]) -> Result<()> {
                     eprintln!("[browse] fake play service=disney id={}: {}", key.id, omniplay::testcontent::HLS_CBCS.name);
                     disney_open::open_test(&key.id, opacity)
                 });
-                services.insert(ServiceId::Disney, Service { source: Arc::new(d), opener: Some(opener) });
+                // No trailer section for Disney+ in the first version (lead decision 125).
+                services.insert(ServiceId::Disney, Service { source: Arc::new(d), opener: Some(opener), trailer: None });
                 auth.insert(ServiceId::Disney, fake_auth(disney_auth::login_file(), &base, ServiceId::Disney));
             }
         }
@@ -115,7 +120,8 @@ pub fn run(args: &[String]) -> Result<()> {
             }
             let nf = Arc::new(NetflixLogin::start()?);
             let opener = netflix_opener(nf.clone(), opacity);
-            services.insert(ServiceId::Netflix, Service { source: nf.clone(), opener: Some(opener) });
+            let trailer = netflix_trailer(nf.clone(), opacity);
+            services.insert(ServiceId::Netflix, Service { source: nf.clone(), opener: Some(opener), trailer: Some(trailer) });
             auth.insert(ServiceId::Netflix, Auth { file: netflix_login_file(), reload: Arc::new(move || nf.reload()), cache_dir: remembered_cache(&base, ServiceId::Netflix) });
             // Disney+: only whether the login data file is there (its content is read by
             // `disney_auth` at the first catalog request).
@@ -125,7 +131,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 let net: Arc<dyn disney_play::Net> = Arc::new(disney_play::UreqNet::new());
                 let opener = disney_opener(net, login.clone(), opacity, disney_open::playlists());
                 let lazy = Arc::new(DisneyLazy::new(login.clone()));
-                services.insert(ServiceId::Disney, Service { source: lazy.clone(), opener: Some(opener) });
+                services.insert(ServiceId::Disney, Service { source: lazy.clone(), opener: Some(opener), trailer: None });
                 // The playback `Account` reads the login data file for each request: only the
                 // catalog is made again.
                 auth.insert(ServiceId::Disney, Auth { file: login, reload: Arc::new(move || lazy.reload()), cache_dir: remembered_cache(&base, ServiceId::Disney) });
@@ -150,6 +156,13 @@ pub fn run(args: &[String]) -> Result<()> {
         // NFVIEW_INJECT_NET_ERR `catalog.<service id>` (M2), then the delay of NFVIEW_INJECT_NET_DELAY.
         svc.source = netdelay::wrap(*id, browse::inject(*id, svc.source.clone()), delay.as_ref(), t0);
         svc.opener = svc.opener.take().map(wait_then_open);
+        svc.trailer = svc.trailer.take().map(|t| -> TrailerOpener {
+            Arc::new(move |key: &TitleKey, title: &TitleKey| {
+                disney_play::wait_sent();
+                events::wait_sent();
+                t(key, title)
+            })
+        });
     }
     let names: Vec<&str> = services.keys().map(|s| s.name()).collect();
     eprintln!("[browse] services {}", names.join(","));
@@ -197,26 +210,39 @@ fn fake_open(key: &TitleKey, angel: bool, opacity: u8) -> Result<Opened> {
 fn netflix_opener(login: Arc<NetflixLogin>, opacity: u8) -> Opener {
     Arc::new(move |key: &TitleKey| {
         let id = key.netflix_id().ok_or_else(|| anyhow!("無法播放這部影片。"))?;
-        let live = login.live().map_err(|_| anyhow!("登入已失效。請執行 {} 重新登入。", browse_relogin::login_command(ServiceId::Netflix)))?;
-        let (cookies, site) = (&live.cookies, &live.site);
-        let msl = {
-            let mut g = live.msl.lock().unwrap_or_else(|e| e.into_inner());
-            match &*g {
-                Some(m) => m.clone(),
-                None => {
-                    eprintln!("site ok; MSL handshake...");
-                    let m = Arc::new(Msl::handshake(cookies.clone(), site.clone()).map_err(|e| user_error(e, "無法建立播放連線。請檢查網路後重新播放。"))?);
-                    eprintln!("handshake ok");
-                    *g = Some(m.clone());
-                    m
-                }
-            }
-        };
+        let (msl, site) = live_msl(&login)?;
         let (source, title, ids) = netflix::open_title(msl.clone(), id).map_err(|e| user_error(e.detail, e.message))?;
         let audio = source.audio.iter().map(|a| a.name.clone()).collect();
         let cfg = ui_config(&title, audio, opacity);
-        let ui_version = msl::read_site(site).ui_version.clone();
+        let ui_version = msl::read_site(&site).ui_version.clone();
         Ok(Opened { source, cfg, link: playreport::Link::netflix(msl, ids, ui_version) })
+    })
+}
+
+/// The `Msl` of the login (one per login, made at the first playback) and the shared `Site`.
+fn live_msl(login: &NetflixLogin) -> Result<(Arc<Msl>, Arc<RwLock<Site>>)> {
+    let live = login.live().map_err(|_| anyhow!("登入已失效。請執行 {} 重新登入。", browse_relogin::login_command(ServiceId::Netflix)))?;
+    let (cookies, site) = (&live.cookies, &live.site);
+    let mut g = live.msl.lock().unwrap_or_else(|e| e.into_inner());
+    let msl = match &*g {
+        Some(m) => m.clone(),
+        None => {
+            eprintln!("site ok; MSL handshake...");
+            let m = Arc::new(Msl::handshake(cookies.clone(), site.clone()).map_err(|e| user_error(e, "無法建立播放連線。請檢查網路後重新播放。"))?);
+            eprintln!("handshake ok");
+            *g = Some(m.clone());
+            m
+        }
+    };
+    Ok((msl, site.clone()))
+}
+
+/// Real account, UX-TRAILER-BTN: `trailer::netflix_open` with the `Msl` of the login (the
+/// trailer manifest needs its cookies and site values, not its MSL keys).
+fn netflix_trailer(login: Arc<NetflixLogin>, opacity: u8) -> TrailerOpener {
+    Arc::new(move |key: &TitleKey, title: &TitleKey| {
+        let (msl, _) = live_msl(&login)?;
+        trailer::netflix_open(msl, &key.id, &title.id, opacity)
     })
 }
 

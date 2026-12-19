@@ -407,6 +407,8 @@ pub struct Player {
     carry: Option<crate::player_next::NextTracks>,
     /// The "跳過片頭" button (`set_intro`, UX-SKIP).
     pub(crate) skip: crate::player_skip::SkipState,
+    /// `close_at_end`: a trailer (UX-TRAILER-BTN) closes at its end, back to the details page.
+    close_at_end: bool,
 }
 
 impl Player {
@@ -485,6 +487,7 @@ impl Player {
             post_play: None,
             carry: None,
             skip: Default::default(),
+            close_at_end: false,
         };
         let tracks = p.view.audio_tracks();
         p.title_audio = if tracks.is_empty() { cfg.audio } else { tracks };
@@ -502,6 +505,12 @@ impl Player {
     /// It plays public test content (`Config::test_content`): a test screenshot may be taken.
     pub fn test_content(&self) -> bool {
         self.test_content
+    }
+
+    /// A trailer (UX-TRAILER-BTN, REQ-UX-072): at the end of the streams the player closes
+    /// (`via` `ended`) instead of the post-play screen. Only the browse window's trailer sets it.
+    pub fn close_at_end(&mut self) {
+        self.close_at_end = true;
     }
 
     /// Show the retry button on the E123 screen (G7-RETRY). `since`: when the start of this
@@ -1345,7 +1354,8 @@ impl Player {
         if self.post_play.is_some() || self.closed.is_some() {
             return;
         }
-        let has_next = self.next.as_ref().map(|n| n.has_next());
+        // A trailer ends as the last episode does: back to the details page.
+        let has_next = if self.close_at_end { Some(false) } else { self.next.as_ref().map(|n| n.has_next()) };
         let pos = self.view.position().unwrap_or(0.0);
         match end_step(self.embedded, self.view.ended(), has_next) {
             EndStep::Stay => {}
@@ -1356,7 +1366,8 @@ impl Player {
                 eprintln!("[ui] t={:.3} epoch={:.3} post-play screen shown pos={pos:.3} (back button only; license kept until back)", self.secs(now), epoch());
             }
             EndStep::Close => {
-                eprintln!("[ui] t={:.3} last episode ended pos={pos:.3}; back to the details page", self.secs(now));
+                let what = if self.close_at_end { "trailer" } else { "last episode" };
+                eprintln!("[ui] t={:.3} {what} ended pos={pos:.3}; back to the details page", self.secs(now));
                 self.close("ended");
             }
         }
@@ -1981,7 +1992,7 @@ impl Retrying {
         };
         let wake = self.ctx.clone();
         let key = crate::service::TitleKey::netflix(self.r.id);
-        let req = crate::browse::PlayReq { id: key.clone(), title: key };
+        let req = crate::browse::PlayReq { id: key.clone(), title: key, trailer: false };
         match Starter::spawn(req, now, work, orphan, Arc::new(move || wake.request_repaint())) {
             Ok(s) => self.stage = Stage::Starting(s, script),
             Err(m) => self.fail(m, script),

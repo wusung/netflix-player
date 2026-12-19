@@ -282,6 +282,21 @@ pub fn fetch_manifest(msl: std::sync::Arc<Msl>, id: u64, cdm_path: &str, storage
     .map_err(|_| anyhow!("CDM thread panicked"))?
 }
 
+/// The trailer manifest (UX-TRAILER-BTN, lead decision 127) from a CDM that lives only for the
+/// challenge, as `fetch_manifest`: no license request, the CDM (and its session) is closed when
+/// this returns. `main_id`: the title of the details page.
+pub fn fetch_trailer_manifest(msl: std::sync::Arc<Msl>, trailer_id: u64, main_id: u64) -> Result<Value> {
+    let storage = crate::storage_dir();
+    std::thread::spawn(move || {
+        let mut c = Cdm::load(crate::DEFAULT_CDM, &storage)?;
+        c.set_server_certificate(&B64.decode(SERVICE_CERT)?)?;
+        let ch = c.license_challenge(&B64.decode(PREINIT_PSSH)?)?;
+        msl.trailer_manifest(trailer_id, main_id, &ch)
+    })
+    .join()
+    .map_err(|_| anyhow!("CDM thread panicked"))?
+}
+
 /// Highest video resolution asked for by `open_title`.
 pub const MAX_HEIGHT: u32 = 1080;
 

@@ -9,12 +9,13 @@
 - 派工順序：`handoff/ORDER-060-pm.md`。UX-STYLE-HOME（design-5）、UX-STYLE-PROFILE（design-6）在 0.5.0 切線前開始，切線後合併。
 - UX-LOADING、UX-STYLE-DETAIL 改成條件式（pm，2026-12-18）：前提（第 11 項的使用者決定、DEF-EP-UNRELEASED）時間不確定，不擋切線。切線前合併時隨 0.6.0 出版。
 - 切線時機：目標任務都合併後，等 v0.5.0 promote 再切。理由：qa 不同時驗收 2 條版號線的 rc。
-- 條件式任務（pm，2026-12-17，從 0.5.0 線延續）：TD-AV-TRACE、UX-NAV-GENRE、UX-NAV-NEW、UX-NAV-LANG、UX-NOTIFY、UX-CARD-ART、TD-DSN-PROGRESS-HB、DSN-AUDIO-PREF、UX-LOADING、UX-STYLE-DETAIL、DEF-EP-UNRELEASED、UX-MYLIST-NF、UX-SKIP-NF、UX-TRAILER-BTN、DSN-PROGRESS-READ、NF-AUDIO-PREF、UX-CONTINUOUS-ROWS、DEF-NF-PINOT-ORDER、UX-DETAIL-COLLECTION。有前提，不列進目標任務，不擋切線。完成時隨當時的版號線出版。
-- 候補任務（pm，2026-12-19）：DEF-BROWSE-SIGTERM。切線前合併並經 qa PASS 時移入目標任務；沒有時改 0.7.0。不擋切線。
+- 條件式任務（pm，2026-12-17，從 0.5.0 線延續）：TD-AV-TRACE、UX-NAV-GENRE、UX-NAV-NEW、UX-NAV-LANG、UX-NOTIFY、UX-CARD-ART、TD-DSN-PROGRESS-HB、DSN-AUDIO-PREF、UX-LOADING、UX-STYLE-DETAIL、DEF-EP-UNRELEASED、UX-MYLIST-NF、UX-SKIP-NF、DSN-PROGRESS-READ、UX-CONTINUOUS-ROWS、UX-REMIND、UX-TRAILER-DSN、UX-TRAILER-LIST。有前提，不列進目標任務，不擋切線。完成時隨當時的版號線出版。
+- 候補任務（pm，2026-12-19）：DEF-BROWSE-SIGTERM、NF-AUDIO-PREF。切線前合併並經 qa PASS 時移入目標任務；沒有時改 0.7.0。不擋切線。
 - DEF-CARD-HOVER-JANK：候補，切線前 PR #382 review PASS（2026-12-19），改列進目標任務（照 TD-LOADER-STALE 的做法）。
 - DEF-SEEK-SHRINK：候補，切線前 PR #384 review PASS（2026-12-19），改列進目標任務。qa 要用 Netflix 實測（lead 安排租約）。
 - DEF-CARD-CLICK-THROUGH：候補，切線前 PR #386 review PASS（2026-12-19），改列進目標任務。
 - UX-DETAIL-FILL（pm，2026-12-19）：0.7.0，不擋 0.6.0。從 UX-STYLE-DETAIL 拆出。
+- 0.7.0（pm，2026-12-19，NF-OBS-1219 之後）：UX-DETAIL-FILL-NF、UX-DETAIL-COLLECTION 依賴 PR #380，0.6.0 切線後派；UX-TRAILER-BTN 從條件式改成 0.7.0，可以派工。
 - Windows 移植（pm，2026-12-19，lead 決定 124）：不擋 0.6.0。X1-WIN-T0、X1-WIN-T1E、X1-WIN-T3P 是實測，不列版本。X1-windows-build、X1-windows-mfprobe 是 0.7.0 候補（T1-E 與 lead 的 L3、L4 決定之後才派）。X1-windows-play、X1-windows-ui 是條件式，T3-P 可行時才派。
 - TD-NF-HOME-PINOT：條件式，前提在 0.6.0 切線前滿足（PR #351 review PASS，2026-12-18），改列進目標任務。qa 的帳號實測和 `handoff/NF-OBS-NEXT-pm.md` 第 18～27 項用同一次租約。 2026-12-18 qa 驗收 6 FAIL，pm 判定 Redo。修正 DEF-NF-PINOT-NOCACHE 等第 27 項的 (3)、(4)，前提在切線前滿足就進 0.6.0，不擋切線。 DEF-NF-PINOT-NOCACHE 列進目標任務（pm，2026-12-18）：PR #359 只做診斷；正式修正等 NF-OBS-NEXT 第 32 項，另登錄或再派時由 pm 定版本。 DEF-NF-PINOT-NOCACHE 實測 FAIL（`profile gate`），後續改由 DEF-NF-PINOT-GATE（0.6.0 目標任務）接續。 2026-12-18 DEF-NF-PINOT-GATE 合併後快取讀到了，但 `FetchMoreSections` 回 GraphQL 錯誤，TD-NF-HOME-PINOT 仍 Redo。後續是 DEF-NF-PINOT-FETCHMORE（條件式，lead 決定 122）。TD-NF-HOME-PINOT 是 Redo，不擋切線；來不及時 changelog 把 TD-NF-HOME-PINOT 寫在「未通過驗收，待重做」。
 - TD-LOADER-STALE：條件式，切線前 PR #368 review PASS（2026-12-18），改列進目標任務（照 TD-NF-HOME-PINOT 的做法）。

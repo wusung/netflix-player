@@ -43,6 +43,14 @@
 //! Plan C: a seek interrupts the old generation's request while it waits for the response
 //! headers (`open_interruptible`), not only between reads.
 //!
+//! Clear titles (UX-TRAILER-BTN, lead decisions 59 supplements 3, 4, 119, 126): when the source's
+//! `LicenseProvider::clear_manifest` is true, its PSSH is empty and the init segments of the video
+//! and the first audio track have no `tenc`, `pssh`, `encv` or `enca` (`trailer::decide`), the
+//! decode thread uses libav (`Libav`) instead of the CDM: no CDM, no license, no release. Frames
+//! and PCM stay in this process. An encrypted init segment met later stops the play (no other
+//! path). Any signal: the CDM path as above. Other sources (`clear_manifest` false) are not
+//! checked and print no new line.
+//!
 //! `NFVIEW_SEEK_TRACE=1`: one `[seek-trace]` line on stderr per seek, the time of each step
 //! from the call (`SeekTrace`, TD-SEEK-LATENCY). Unset: no output, no time taken.
 
@@ -624,6 +632,26 @@ fn is_hls(url: &str) -> bool {
 
 /// Read the init segment and sidx of `url` (two Range requests at most), or for an HLS media
 /// playlist the playlist and its init segment (`load_hls`).
+/// The libav path for `content` (`trailer::decide`): only when its license provider says the
+/// manifest has no encryption signal, its PSSH is empty, and the init segments of the video
+/// (`video`) and the first audio track (`audio`) have none either. A provider that says clear
+/// with a signal in an init segment: the CDM path, one log line (lead decision 126).
+fn clear_path(content: &Source, video: &[u8], audio: &[u8]) -> bool {
+    if !content.license.clear_manifest() {
+        return false;
+    }
+    let (path, sig) = crate::trailer::decide(content.pssh.is_empty(), &[video, audio]);
+    match path {
+        crate::trailer::Path::Clear => eprintln!("[engine] {}: no encryption signal in the manifest and the init segments: video through libav, no license", content.name),
+        crate::trailer::Path::Encrypted => eprintln!(
+            "[engine] {}: the manifest has no encryption signal but {}: CDM path",
+            content.name,
+            if sig.init() { format!("the init segment has {}", sig.init_names()) } else { "a PSSH was given".into() }
+        ),
+    }
+    path == crate::trailer::Path::Clear
+}
+
 fn load_index(t: &Track) -> Result<Indexed> {
     let url = t.url.as_str();
     netinject::check(Scope::Media)?;
@@ -847,6 +875,7 @@ impl Engine {
             (v, join(a), l.map(join))
         });
         let (vidx, aidx) = (vidx?, aidx?);
+        let clear = clear_path(&content, &vidx.0, &aidx.0);
         let low = lowres_start(&vidx.0, alt.zip(lidx));
         // Display size (DEF-SEEK-SHRINK): the main file's size, so a low-resolution picture
         // after a seek is drawn in the same rectangle. Only with plan A: without an alternate
@@ -928,12 +957,13 @@ impl Engine {
         let langs_view = content.audio.iter().map(|t| t.name.clone()).collect();
         let (s, p, inject, l) = (sh.clone(), pcm.clone(), opts.inject_decode_err, langs.clone());
         let (pssh, license) = (content.pssh, content.license);
-        let cdm = std::thread::Builder::new().name("cdm".into()).spawn(move || cdm_main(&s, vrx, ftx, arx, autx, p, inject, &pssh, license, l, low_kid))?;
+        let cdm = std::thread::Builder::new().name("cdm".into()).spawn(move || cdm_main(&s, vrx, ftx, arx, autx, p, inject, &pssh, license, l, low_kid, clear))?;
         threads.push(("cdm", cdm));
         threads.extend(downloads);
 
         let mut view = View::new(sh.clone(), frx, pcm, opts.limit_secs, langs_view);
         view.display = display;
+        view.clear = clear;
         Ok((Engine { sh, threads, audio }, view))
     }
 
@@ -1238,6 +1268,8 @@ pub struct View {
     speed: f64,
     /// `display_size`.
     display: Option<(u32, u32)>,
+    /// `clear`.
+    clear: bool,
 }
 
 impl View {
@@ -1270,7 +1302,13 @@ impl View {
             last_shown: None,
             refining: false,
             display: None,
+            clear: false,
         }
+    }
+
+    /// The title decodes with libav, without a license (no encryption signal, `clear_path`).
+    pub fn clear(&self) -> bool {
+        self.clear
     }
 
     /// Display size of the title: width and height of the main video file, set when the
@@ -2715,51 +2753,27 @@ fn cdm_main(
     mut license: Box<dyn LicenseProvider>,
     langs: Vec<Arc<str>>,
     low_kid: Option<Option<[u8; 16]>>,
+    clear: bool,
 ) {
+    let mut v = new_video_track(vrx, ftx, inject);
+    let mut a = new_audio_track(arx, autx, langs);
+    if clear {
+        // No CDM, no license, no release (decision 59 supplements 3, 4).
+        let mut d = Libav::default();
+        if low_kid.is_some() {
+            *sh.lowres.lock().unwrap() = lowres_after_license(&[], low_kid.flatten());
+        }
+        if let Err(e) = cdm_loop(&mut d, sh, &mut v, &mut a, pcm.as_deref()) {
+            sh.fail(format!("解碼失敗，已停止播放（{e:#}）。請關閉視窗後重新播放。"));
+        }
+        drop(v);
+        drop(a);
+        sh.wake();
+        return;
+    }
     let mut c = match cdm::Cdm::load(crate::DEFAULT_CDM, &crate::storage_dir()) {
         Ok(c) => c,
         Err(e) => return sh.fail(format!("無法載入 CDM，已停止播放（{e:#}）。請確認已安裝 Chrome。")),
-    };
-    let mut v = VideoTrack {
-        rx: vrx,
-        tx: Some(ftx),
-        g: 0,
-        target: UNSET,
-        info: None,
-        cur: None,
-        pending: None,
-        flushing: false,
-        done: false,
-        inject,
-        fails_in_row: 0,
-        last_ts: None,
-        fed: 0,
-        dec_at: None,
-        track: V_MAIN,
-        fed_since_init: false,
-        switch_to: None,
-        moov: Vec::new(),
-        log_back: false,
-    };
-    let mut a = match (arx, autx) {
-        (Some(rx), Some(tx)) => Some(AudioTrack {
-            rx,
-            tx: Some(tx),
-            g: 0,
-            target: UNSET,
-            langs,
-            timescale: 0,
-            trex_dur: 0,
-            origin: 0,
-            logged: None,
-            crypto: None,
-            moov: Vec::new(),
-            cur: None,
-            pending: None,
-            done: false,
-            plain: Vec::new(),
-        }),
-        _ => None,
     };
     licensed(
         sh,
@@ -2786,6 +2800,53 @@ fn cdm_main(
     drop(a);
     sh.wake();
     drop(c);
+}
+
+fn new_video_track(vrx: Receiver<Msg>, ftx: SyncSender<VOut>, inject: Vec<u32>) -> VideoTrack {
+    VideoTrack {
+        rx: vrx,
+        tx: Some(ftx),
+        g: 0,
+        target: UNSET,
+        info: None,
+        cur: None,
+        pending: None,
+        flushing: false,
+        done: false,
+        inject,
+        fails_in_row: 0,
+        last_ts: None,
+        fed: 0,
+        dec_at: None,
+        track: V_MAIN,
+        fed_since_init: false,
+        switch_to: None,
+        moov: Vec::new(),
+        log_back: false,
+    }
+}
+
+fn new_audio_track(arx: Option<Receiver<Msg>>, autx: Option<SyncSender<AuMsg>>, langs: Vec<Arc<str>>) -> Option<AudioTrack> {
+    match (arx, autx) {
+        (Some(rx), Some(tx)) => Some(AudioTrack {
+            rx,
+            tx: Some(tx),
+            g: 0,
+            target: UNSET,
+            langs,
+            timescale: 0,
+            trex_dur: 0,
+            origin: 0,
+            logged: None,
+            crypto: None,
+            moov: Vec::new(),
+            cur: None,
+            pending: None,
+            done: false,
+            plain: Vec::new(),
+        }),
+        _ => None,
+    }
 }
 
 /// License lifecycle on the CDM thread. `get` (the license) runs once, unless playback was
@@ -2819,7 +2880,7 @@ fn licensed<C, L: ?Sized>(
     release(lic);
 }
 
-fn cdm_loop(c: &mut cdm::Cdm, sh: &Shared, v: &mut VideoTrack, a: &mut Option<AudioTrack>, pcm: Option<&Pcm>) -> Result<()> {
+fn cdm_loop<D: Dec>(c: &mut D, sh: &Shared, v: &mut VideoTrack, a: &mut Option<AudioTrack>, pcm: Option<&Pcm>) -> Result<()> {
     loop {
         if sh.stopped() || sh.failed() {
             return Ok(());
@@ -2851,7 +2912,7 @@ fn cdm_loop(c: &mut cdm::Cdm, sh: &Shared, v: &mut VideoTrack, a: &mut Option<Au
     }
 }
 
-fn audio_step(a: &mut Option<AudioTrack>, c: &mut cdm::Cdm, sh: &Shared) -> Result<bool> {
+fn audio_step<D: Dec>(a: &mut Option<AudioTrack>, c: &mut D, sh: &Shared) -> Result<bool> {
     match a {
         Some(a) => a.step(c, sh),
         None => Ok(false),
@@ -2904,7 +2965,7 @@ struct VideoTrack {
 impl VideoTrack {
     /// New generation (seek): drop the work in progress and reset the CDM decoder. Old
     /// messages still in the channel are dropped as they come.
-    fn restart(&mut self, c: &mut cdm::Cdm, sh: &Shared, g: u64, target: i64) {
+    fn restart<D: Dec>(&mut self, c: &mut D, sh: &Shared, g: u64, target: i64) {
         if let Some(VOut::Frame(..)) = self.pending.take() {
             sh.frames_q.fetch_sub(1, Ordering::SeqCst);
         }
@@ -2919,29 +2980,28 @@ impl VideoTrack {
         self.switch_to = None;
         self.log_back = false;
         if self.info.is_some() {
-            c.reset_decoder(cdm::StreamType::Video);
+            c.reset_video();
         }
         self.fed_since_init = false;
     }
 
     /// Configure the decoder for the file of `moov` (`track`: `V_MAIN` or `V_LOW`) from
     /// fragment `seq` on.
-    fn configure(&mut self, c: &mut cdm::Cdm, moov: &[u8], track: usize, seq: u32) -> Result<()> {
+    fn configure<D: Dec>(&mut self, c: &mut D, moov: &[u8], track: usize, seq: u32) -> Result<()> {
         let vi = mp4::video_info(moov)?;
-        let cbcs = vi.crypto.as_ref().is_some_and(|c| &c.scheme == b"cbcs");
         let first = self.info.is_none();
         let t0 = Instant::now();
         if !first {
             c.deinit_video();
         }
-        c.init_video_h264(vi.width, vi.height, &[], cbcs)?;
+        c.init_video(&vi)?;
         if first {
             eprintln!("video {}x{} timescale {}", vi.width, vi.height, vi.timescale);
         }
         // Decision 54: every video sample, clear parts included, goes through the CDM. One
         // line per init segment (DEF-DSN-MULTIMAP).
         let scheme = vi.crypto.as_ref().map_or("clear", |c| if &c.scheme == b"cbcs" { "cbcs" } else { "cenc" });
-        eprintln!("[video] path=cdm scheme={scheme} segment={seq} {}x{}", vi.width, vi.height);
+        eprintln!("[video] path={} scheme={scheme} segment={seq} {}x{}", c.path(), vi.width, vi.height);
         if !first {
             let which = if track == V_LOW { "low-resolution" } else { "main" };
             eprintln!("[engine] video decoder {}x{} ({which} file, generation {}) in {:.1} ms", vi.width, vi.height, self.g, t0.elapsed().as_secs_f64() * 1000.0);
@@ -2960,7 +3020,7 @@ impl VideoTrack {
     }
 
     /// Do one unit of work. Returns false when blocked or idle.
-    fn step(&mut self, c: &mut cdm::Cdm, sh: &Shared) -> Result<bool> {
+    fn step<D: Dec>(&mut self, c: &mut D, sh: &Shared) -> Result<bool> {
         let Some(tx) = &self.tx else { return Ok(false) };
         if let Some(m) = self.pending.take() {
             match tx.try_send(m) {
@@ -3054,7 +3114,7 @@ impl VideoTrack {
 
     /// Decode one sample. A decode error skips the rest of the fragment and resets the
     /// decoder (REQ-PLAY-083). False when the sample's bytes have not arrived yet.
-    fn decode_next(&mut self, c: &mut cdm::Cdm, sh: &Shared) -> bool {
+    fn decode_next<D: Dec>(&mut self, c: &mut D, sh: &Shared) -> bool {
         let (vi, ps, _, origin) = self.info.as_ref().unwrap();
         let cur = self.cur.as_mut().unwrap();
         let first = cur.next == 0;
@@ -3079,7 +3139,7 @@ impl VideoTrack {
                 let n = sh.decode_errors.fetch_add(1, Ordering::SeqCst) + 1;
                 self.fails_in_row += 1;
                 self.cur = None;
-                c.reset_decoder(cdm::StreamType::Video);
+                c.reset_video();
                 eprintln!("[engine] video fragment {seq}: {e:#}; fragment skipped, decoder reset (decode errors={n}, in a row={})", self.fails_in_row);
                 if self.fails_in_row >= FAIL_LIMIT {
                     sh.fail(format!("影片連續 {FAIL_LIMIT} 個片段解碼失敗，已停止播放。請關閉視窗後重新播放；如果一直發生，請回報問題。"));
@@ -3113,6 +3173,116 @@ impl VideoTrack {
         }
         sh.frame_decoded();
         self.pending = Some(VOut::Frame(self.g, f));
+    }
+}
+
+/// The decoder of the decode thread: the CDM (`DecryptAndDecodeFrame`, `Decrypt`), or libav for
+/// a clear title (`Libav`). The CDM calls are the same as before.
+trait Dec {
+    /// `[video] path=` word.
+    fn path(&self) -> &'static str;
+    /// Keys of the license (none for libav).
+    fn keys(&self) -> Vec<(Vec<u8>, u32)>;
+    fn init_video(&mut self, vi: &mp4::VideoInfo) -> Result<()>;
+    fn deinit_video(&mut self);
+    fn reset_video(&mut self);
+    /// One sample (Annex B, SPS/PPS before every IDR), or `None` to drain. At most one frame.
+    fn decode(&mut self, s: Option<&cdm::Sample>, ts: i64) -> Result<Option<cdm::VideoFrame>>;
+    fn decrypt(&mut self, s: &cdm::Sample, ts: i64, out: &mut Vec<u8>) -> Result<()>;
+}
+
+impl Dec for cdm::Cdm {
+    fn path(&self) -> &'static str {
+        "cdm"
+    }
+    fn keys(&self) -> Vec<(Vec<u8>, u32)> {
+        cdm::Cdm::keys(self)
+    }
+    fn init_video(&mut self, vi: &mp4::VideoInfo) -> Result<()> {
+        let cbcs = vi.crypto.as_ref().is_some_and(|c| &c.scheme == b"cbcs");
+        self.init_video_h264(vi.width, vi.height, &[], cbcs)
+    }
+    fn deinit_video(&mut self) {
+        cdm::Cdm::deinit_video(self)
+    }
+    fn reset_video(&mut self) {
+        self.reset_decoder(cdm::StreamType::Video)
+    }
+    fn decode(&mut self, s: Option<&cdm::Sample>, ts: i64) -> Result<Option<cdm::VideoFrame>> {
+        cdm::Cdm::decode(self, s, ts)
+    }
+    fn decrypt(&mut self, s: &cdm::Sample, ts: i64, out: &mut Vec<u8>) -> Result<()> {
+        cdm::Cdm::decrypt(self, s, ts, out)
+    }
+}
+
+/// libav H.264 for a clear title (`clear_path`). Annex B input with the parameter sets in band
+/// (no avcC). The pictures it gives out wait in `out`; one goes back per call, as the CDM does.
+#[derive(Default)]
+struct Libav {
+    dec: Option<crate::ffdec::H264>,
+    out: VecDeque<cdm::VideoFrame>,
+    /// `None` was sent since the decoder was made: no more input until a reset.
+    drained: bool,
+}
+
+impl Libav {
+    fn open(&mut self) -> Result<()> {
+        self.dec = None;
+        self.out.clear();
+        self.drained = false;
+        self.dec = Some(crate::ffdec::H264::new(&[], 0)?);
+        Ok(())
+    }
+}
+
+impl Dec for Libav {
+    fn path(&self) -> &'static str {
+        "libav"
+    }
+    fn keys(&self) -> Vec<(Vec<u8>, u32)> {
+        Vec::new()
+    }
+    fn init_video(&mut self, vi: &mp4::VideoInfo) -> Result<()> {
+        if vi.crypto.is_some() {
+            bail!("encrypted video init segment on the libav path");
+        }
+        self.open()
+    }
+    fn deinit_video(&mut self) {
+        self.dec = None;
+        self.out.clear();
+    }
+    fn reset_video(&mut self) {
+        if self.dec.is_some()
+            && let Err(e) = self.open()
+        {
+            eprintln!("[engine] libav decoder reset failed: {e:#}");
+        }
+    }
+    fn decode(&mut self, s: Option<&cdm::Sample>, ts: i64) -> Result<Option<cdm::VideoFrame>> {
+        let dec = self.dec.as_mut().ok_or_else(|| anyhow!("libav decoder not open"))?;
+        match s {
+            Some(s) => {
+                if !s.key_id.is_empty() || !s.iv.is_empty() {
+                    bail!("encrypted video sample on the libav path");
+                }
+                let mut v = Vec::new();
+                dec.decode(Some(s.data), ts, &mut v)?;
+                self.out.extend(v);
+            }
+            None if !self.drained => {
+                self.drained = true;
+                let mut v = Vec::new();
+                dec.decode(None, 0, &mut v)?;
+                self.out.extend(v);
+            }
+            None => {}
+        }
+        Ok(self.out.pop_front())
+    }
+    fn decrypt(&mut self, _s: &cdm::Sample, _ts: i64, _out: &mut Vec<u8>) -> Result<()> {
+        bail!("encrypted audio sample on the libav path")
     }
 }
 
@@ -3156,7 +3326,7 @@ fn key_licensed(keys: &[(Vec<u8>, u32)], crypto: Option<&mp4::TrackCrypto>, seq:
 
 /// Decrypt and decode one video sample inside the CDM (DecryptAndDecodeFrame only).
 /// `data`: the sample's bytes. `origin`: edit list origin in µs.
-fn decode_sample(c: &mut cdm::Cdm, vi: &mp4::VideoInfo, ps: &[u8], origin: i64, mut data: Vec<u8>, s: &mut mp4::FragSample) -> Result<Option<cdm::VideoFrame>> {
+fn decode_sample<D: Dec>(c: &mut D, vi: &mp4::VideoInfo, ps: &[u8], origin: i64, mut data: Vec<u8>, s: &mut mp4::FragSample) -> Result<Option<cdm::VideoFrame>> {
     let pts_us = presentation_us(s.dts, s.cto, vi.timescale, origin);
     // Annex B like Chrome feeds the CDM; SPS/PPS before every IDR.
     if mp4::avc_to_annexb(&mut data)? {
@@ -3219,7 +3389,7 @@ impl AudioTrack {
         self.timescale = 0;
     }
 
-    fn step(&mut self, c: &mut cdm::Cdm, sh: &Shared) -> Result<bool> {
+    fn step<D: Dec>(&mut self, c: &mut D, sh: &Shared) -> Result<bool> {
         let Some(tx) = &self.tx else { return Ok(false) };
         if let Some(m) = self.pending.take() {
             match tx.try_send(m) {
@@ -3266,6 +3436,13 @@ impl AudioTrack {
         match sh.frag_recv(AUDIO, &self.rx) {
             Ok(Msg::Init(g, moov, track, seq)) if g == self.g => {
                 let ai = mp4::audio_info(&moov)?;
+                // The libav path: an encrypted track stops the play (no other path, decision 54).
+                if ai.crypto.is_some() && c.path() == "libav" {
+                    eprintln!("[engine] audio init segment from fragment {seq} is encrypted on the libav path: stopped");
+                    sh.fail("這段影片有加密的部分，已停止播放。".into());
+                    self.done = true;
+                    return Ok(false);
+                }
                 // Another init segment of the same track (HLS part): its key must be in the
                 // license (DEF-DSN-MULTIMAP). The decode thread only flushes for the same
                 // AudioSpecificConfig; the clock and the PCM queue go on.
@@ -4242,6 +4419,57 @@ mod tests {
     fn vinfo(height: u32, scheme: Option<&[u8; 4]>) -> mp4::VideoInfo {
         let crypto = scheme.map(|s| mp4::TrackCrypto { scheme: *s, kid: [7; 16], iv_size: 8, const_iv: Vec::new(), crypt: 0, skip: 0 });
         mp4::VideoInfo { width: height * 16 / 9, height, timescale: 90000, avcc: Vec::new(), crypto }
+    }
+
+    /// UX-TRAILER-BTN (lead decision 126): the libav path only with a clear manifest (the
+    /// provider), no PSSH and clear init segments; a provider that says clear with a `tenc` in an
+    /// init segment, or with a PSSH: the CDM path. Other providers: never checked.
+    #[test]
+    fn clear_path_rule() {
+        use crate::trailer::TrailerLicense;
+        fn bx(t: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut v = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+            v.extend_from_slice(t);
+            v.extend_from_slice(body);
+            v
+        }
+        let src = |clear: bool, pssh: Vec<u8>| Source {
+            name: "t".into(),
+            video: Track { url: String::new(), sidx: None },
+            video_alternates: Vec::new(),
+            audio: Vec::new(),
+            pssh,
+            license: Box::new(TrailerLicense { clear_manifest: clear, inner: None }),
+        };
+        let clear = bx(b"moov", &bx(b"mvhd", &[0; 100]));
+        let tenc = bx(b"moov", &bx(b"trak", &bx(b"mdia", &bx(b"minf", &bx(b"stbl", &bx(b"sinf", &bx(b"schi", &bx(b"tenc", &[0; 24]))))))));
+        assert!(clear_path(&src(true, Vec::new()), &clear, &clear));
+        assert!(!clear_path(&src(true, Vec::new()), &tenc, &clear), "init signal: CDM");
+        assert!(!clear_path(&src(true, Vec::new()), &clear, &tenc), "audio init signal: CDM");
+        assert!(!clear_path(&src(true, vec![1]), &clear, &clear), "PSSH: CDM");
+        assert!(!clear_path(&src(false, Vec::new()), &clear, &clear), "manifest signal: CDM");
+        let mut s = src(false, Vec::new());
+        s.license = Box::new(testcontent::ProxyLicense);
+        assert!(!clear_path(&s, &clear, &clear), "other providers: CDM");
+    }
+
+    /// The libav decoder refuses encrypted input (no other path, decision 54) and has no keys.
+    #[test]
+    fn libav_refuses_encrypted() {
+        let mut d = Libav::default();
+        assert_eq!((d.path(), d.keys().len()), ("libav", 0));
+        assert!(d.init_video(&vinfo(480, Some(b"cenc"))).is_err());
+        assert!(d.decrypt(&cdm::Sample { data: &[1], key_id: &[7; 16], iv: &[0; 8], subsamples: &[], scheme: cdm::Scheme::Cenc }, 0, &mut Vec::new()).is_err());
+        assert!(d.decode(None, 0).is_err(), "not open");
+        #[cfg(not(windows))]
+        {
+            d.init_video(&vinfo(480, None)).unwrap();
+            let s = cdm::Sample { data: &[0, 0, 0, 1, 0x65], key_id: &[7; 16], iv: &[], subsamples: &[], scheme: cdm::Scheme::Cenc };
+            assert!(d.decode(Some(&s), 0).is_err(), "a key id on the libav path");
+            // Drain twice: the second gives nothing, no error.
+            assert!(d.decode(None, 0).unwrap().is_none());
+            assert!(d.decode(None, 0).unwrap().is_none());
+        }
     }
 
     #[test]

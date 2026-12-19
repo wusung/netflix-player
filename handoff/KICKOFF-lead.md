@@ -2403,3 +2403,76 @@ lead 的補充 5 的 commit 用了全域設定的身分（真實姓名與 gmail�
 5. **分工：**
    - sa：把 8.2 節第 4～9 項寫成 REQ 與驗收條件。
    - pm：登錄任務並排版號，不擋 0.6.0。
+
+### lead 決定 125：UX-TRAILER-BTN 的範圍與 manifest（2026-12-19）
+
+依據：
+- `docs/qa/NF-OBS-1219.md` 第 31 項：預告的 `POST /playapi/cadmium/manifest/1` 沒有 `licensed`。本文是一般的 JSON，不是 MSL。`params.viewableId` 和 `promoVideo.id` 相同。
+- 決定 119。
+
+1. **manifest：** 照網頁版送一般 JSON 的 manifest 請求。
+   - 本文鍵名照觀察：`version`、`url`、`id`、`languages`、`params`、`common`。
+   - `params` 用現有 manifest 程式碼的值。鍵名只用觀察到的。
+   - `params.viewableId` 填 `promoVideo.id`。
+   - 不加網頁版沒有送的鍵，不改成 MSL。
+2. **項目：** 第 1 版只放 `promoVideo` 1 個項目。`supplementalVideosList` 的清單另外開任務。
+3. **服務：**
+   - 第 1 版只做 Netflix 與假資料。
+   - Disney+ 的詳細頁不顯示預告區塊，另外開任務（REQ-UX-072 的 Disney+ 部分）。
+4. **加密的驗收（REQ-UX-072 (3b)）：**
+   - 用 `src/testcontent.rs` 的 Sintel（Widevine）當作有加密的假預告。
+   - 沒有加密的假預告用 Sintel 以外的公開內容。沒有合適的內容時，在 issue 說明，由 lead 指定。
+5. **檔案：**
+   - 預告的取得與播放放在新模組 `src/trailer.rs`。
+   - 詳細頁只加區塊的繪製與呼叫，以減少和 PR #380 的衝突。
+   - #380 合併後，本分支 merge main，解衝突後再送審。
+
+### lead 決定 126：預告的不加密播放路徑與 manifest 的未知鍵（2026-12-19）
+
+依據：issue #387 中 swe-197 的調查。
+
+1. **播放引擎加不加密的路徑（照決定 59 補充 3、4，決定 119）：**
+   - 只有在 manifest 與 init segment 都沒有加密訊號時，才用 libav 解碼影片，不載入 CDM，不送 license。
+   - 加密訊號包括：`tenc`、`pssh`、`encv`/`enca`、manifest 的 DRM header 或 `ContentProtection`。有任何 1 個時，走現有的 CDM 路徑，不改用 libav（決定 54）。
+   - 解碼後的畫面與音訊只留在本程序記憶體（硬界線）。
+   - 同意改 `src/engine.rs`、`src/nfsource.rs`（`Source` 加 1 個欄位）、`src/bin/omniplay/commands/browse.rs`（預告的 opener 接線）。
+2. **沒有加密的測試內容：** 同意用 Shaka 公開測試內容 Angel One 的不加密版。有加密的測試內容用 Sintel。
+3. **manifest 的未知鍵：** 預告 manifest 的 `url`、`common`、`uiContext`、`params` 的其他鍵名、查詢字串與回應格式，都要先觀察，不猜值。
+   - 觀察前，PR 只做本文函式與鍵名清單的單元測試，Netflix 預告的請求先不送出（`detail trailer=yes` 的區塊照樣顯示，按下時印 `[ui] trailer end reason=error` 並回到詳細頁）。
+   - 觀察後只改清單。
+
+### lead 決定 127：預告 manifest 的值、Netflix 預設音軌、qa 的 challenge 紀錄（2026-12-19）
+
+依據：`docs/qa/NF-OBS-1219.md` 第 2 次租約（abdc7754）。
+
+1. **預告 manifest（UX-TRAILER-BTN）：** 照觀察到的網頁版格式送。
+   - 上層 `url` 是 `manifest`。
+   - `common`：
+     - 有 `drmType`（`widevine`）與 `challenge`。
+     - `challenge` 用未修改的 CDM 產生，和現有 licensed manifest 的做法相同。網頁版也這樣送。
+     - manifest 與 init segment 都沒有加密訊號時，不送 license 請求。CDM session 關閉，影片用 libav 解碼（決定 126）。
+     - 這是決定 126「不載入 CDM」的修正：只在產生 challenge 時用 CDM，不用 CDM 解碼。
+   - `params`：
+     - `manifestVersion` 用觀察到的 `v4`。
+     - `isUIAutoPlay` 是 `false`。
+     - `uiContext` 用觀察到的值。
+     - 其他鍵用觀察到的鍵名。值用現有程式碼的值，現有程式碼沒有的用觀察到的值。
+     - 觀察紀錄沒有值，現有程式碼也沒有的鍵，不送，並在 issue 列出。
+   - 查詢字串的鍵名照觀察。`mainContentViewableId` 是正片的 id。
+2. **Netflix 的預設音軌（NF-AUDIO-PREF）：**
+   - 服務端依設定檔記住語言，並重排 manifest 的音軌順序，網頁版選第 1 條（第 29 項）。所以 omniplay 改成：照 manifest 的順序，選第 1 條不是 `ASSISTIVE` 的音軌，不再限定 `isNative`。
+   - omniplay 不在本機記住語言。
+   - omniplay 換音軌後服務端會不會記住，要看 omniplay 送的請求有沒有帶選擇：
+     - swe 先查網頁版用哪個請求回報音軌的選擇。不清楚時列成觀察項目。
+     - 只送網頁版本身會送的欄位（決定 74）。
+3. **qa 的 challenge 紀錄：**
+   - 經過：第 1 次讀取時，`common.challenge` 的值印到 qa 自己的工具輸出，也存進 scratchpad 的 1 個檔。
+   - 判斷：
+     - challenge 是 license 請求的內容，不是內容金鑰，也不是登入資料，所以不違反硬界線。
+     - qa 已刪除那個檔。repo、GitHub、其他 pane 都沒有這個值。
+     - 不再另外處理。
+   - 規則：之後的觀察腳本，在寫入或印出前就過濾：
+     - `challenge`、`licenseResponseBase64` 這類 license 內容的值。
+     - cookie 的值。
+     - token 的值。
+     - 只留鍵名。

@@ -451,6 +451,7 @@ path=<路徑1 JSON>&path=<路徑2 JSON>&...&authURL=<authURL>
 | `trackIds.value.trackId_jaw` | 進度回報用（電影） | `playback/am_video_events.py:202` |
 | `trackIds.value.trackId_jawEpisode` | 進度回報用（單集） | `playback/am_video_events.py:200` |
 | `delivery.value` | 畫質資訊（`hasHDR` 等） | `kodi/infolabels.py:220-241` |
+| `promoVideo` 的 `id`（atom 時是 `value.id`） | 預告 id（UX-TRAILER-BTN，REQ-UX-072）。不是正整數時，當作沒有預告。**[不確定]** 回應的形狀沒有觀察紀錄 | `utils/api_paths.py:54` |
 
 ### 2.3 季與集
 
@@ -915,6 +916,67 @@ qa 的數值（影集 81697769 第 1 季，第 5 集 81697779）：
 - 只讀。不加入、不移除我的清單的片。
 - **[不確定]** 網頁版的我的清單頁有 6 排（UX-OBS-2 第 8 項）。其他 5 排的內容沒有確認，本版不做。
 - 假資料：`tests/fixtures/browse/page-my.json` 由 `gen-pages.py` 產生，內容是 `home.json` 的 `queue` 排。
+
+### 2.12 預告的 manifest
+
+來源：lead 決定 125、127，觀察紀錄 `docs/qa/NF-OBS-1219.md` 第 31 項與「預告 manifest 的值」。需求是 REQ-UX-072。程式在 `src/trailer.rs`、`Msl::trailer_manifest`（`src/msl.rs`）。
+
+- 端點：`POST https://www.netflix.com/playapi/cadmium/manifest/1`。網址沒有 `licensed`。本文是一般的 JSON，不是 MSL 信封。cookie 和網站請求相同。
+- 預告 id 來自詳細頁的 `promoVideo`（2.2 節）。開詳細頁不多送請求。
+
+查詢字串（10 個鍵中送 9 個，照網頁版的順序）：
+
+| 鍵 | 值 |
+|---|---|
+| `reqAttempt` | `1` |
+| `reqName` | `prefetch%2FlicensedManifest`（現有程式碼的值） |
+| `reqId` | 不送：現有程式碼與觀察紀錄都沒有值 |
+| `mainContentViewableId` | 詳細頁的片子 id |
+| `clienttype` | `akira` |
+| `uiversion` | 網站的 build identifier |
+| `browsername` | `chrome` |
+| `browserversion`、`osname`、`osversion` | 網站的值（和 manifest 相同） |
+
+本文的上層鍵：
+
+| 鍵 | 值 |
+|---|---|
+| `version` | `2` |
+| `url` | `"manifest"` |
+| `id` | 請求 id（和現有 manifest 相同的時間值） |
+| `languages` | `[<網站的 locale>]` |
+| `params` | 見下方 |
+| `common` | `{"drmType": "widevine", "challenge": <CDM challenge 的 base64>}` |
+
+`params`：
+
+- 鍵只用觀察到的 38 個。值用現有 manifest 程式碼（`Msl::base_params`）的值。現有程式碼沒有的鍵，用觀察紀錄的值。
+- 改用固定值的鍵：`manifestVersion` 是 `"v4"`，`isUIAutoPlay` 是 `false`（使用者按下才播），`uiContext` 是觀察紀錄的值，`viewableId` 是預告 id。
+- 不送的鍵（現有程式碼與觀察紀錄都沒有值）：`liveAdsCapability`、`maxSupportedLanguages`、`scheduleEntryDirectivesCapability`、`supportsNetflixMediaEvents`。
+- 沒有複數的 `viewableIds`。
+
+challenge：
+
+- 為了這個請求開 1 個 CDM，取 challenge 後就關閉。不送 license 請求。
+- challenge 不寫進 log。
+
+回應：
+
+- 上層鍵是 `id`、`version`、`serverTime`、`result`、`common`、`from`。程式只讀 `result`。
+- 有 `error` 或沒有 `result` 時，判定失敗。錯誤訊息只寫上層鍵名，不寫值。
+- **[不確定]** `result` 的 v4 欄位名稱沒有觀察紀錄。`nfsource::from_manifest` 讀的是 `video_tracks` 等 snake_case 欄位。v4 用 camelCase（例如 `videoTracks`）時，解析會失敗。qa 實測時請確認。
+
+加密判斷：
+
+- manifest 的加密訊號（任 1 個）：
+  - 上層的 `hasDrmStreams` 是 `true`。
+  - 影片或音訊軌的 `hasDrmStreams` 不是 `false`（沒有這個欄位也算訊號）。
+  - 軌道有 `drmHeader`。
+  - 串流的 `isDrm` 是 `true`，或有 `drmHeaderId`。
+  - manifest 沒有影片軌與音訊軌（沒有資料能證明不加密）。
+- 軌道的欄位名稱 snake_case 與 camelCase 都讀。`links.license` 不算訊號。
+- 沒有訊號時，引擎再檢查 init segment 的 `tenc`、`pssh`、`encv`、`enca`。都沒有時，影片用 libav 解碼，不取 license。
+- 有任何 1 個訊號時，走 CDM 路徑，用一般的 license 請求，結束時送 release。
 
 ## 3. 觀看進度回報（B4）
 

@@ -375,6 +375,13 @@ pub trait LicenseProvider: Send {
     /// Release the license and log the result. Returns false when the release request
     /// failed; true when it was released or needs no release (no release link).
     fn release(&mut self) -> bool;
+    /// The manifest of the title has no encryption signal (UX-TRAILER-BTN, lead decision 126).
+    /// Only this: the engine still checks the init segments (`trailer::decide`) and decodes with
+    /// libav, without `license` and `release`, only when they have none either. Default: false
+    /// (the CDM path, as before).
+    fn clear_manifest(&self) -> bool {
+        false
+    }
 }
 
 /// One fMP4 stream file: its URL and, when known, the sidx byte range

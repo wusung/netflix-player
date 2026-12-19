@@ -1121,9 +1121,52 @@ tools/headless.sh ./target/release/omniplay browse --fake "$d"
 播放鍵的右邊有我的清單按鈕。服務不支援我的清單時，沒有這個按鈕。
 
 - 片子不在清單中時，按鈕是「加入我的清單」。片子在清單中時，按鈕是「移除」。
-- 按 `Tab`，焦點在播放鍵與我的清單按鈕之間切換。焦點所在的按鈕外面有 1 圈淺灰色的框。
+- 按 `Tab`，焦點在播放鍵與我的清單按鈕之間切換。片子有預告時，順序是播放鍵、我的清單按鈕、預告項目，再回到播放鍵。焦點所在的按鈕外面有 1 圈淺灰色的框。
 - 焦點在我的清單按鈕時，按 `Enter` 加入或移除。焦點在播放鍵時，按 `Enter` 照舊播放。
 - 規則見 4.14 節。
+
+#### 預告及更多資訊
+
+服務的詳細頁資料有預告 id 時，詳細頁有「預告及更多資訊」區塊（REQ-UX-072）。沒有預告 id 時，沒有這個區塊，也不留空位。
+
+- 位置：電影在簡介的下面。影集在選集清單的下面。
+- 區塊有 1 個項目：縮圖 242×137 與標題「預告片」。
+- 播放預告：點項目，或用 `Tab` 把焦點移到項目再按 `Enter`。詳細頁不自動播預告。
+- 預告用一般的播放畫面。沒有下一集的按鈕，沒有選集清單，沒有跳過片頭的按鈕。
+- 預告播完、按「返回」或 `Esc`：回到同一個詳細頁，焦點在預告項目。`Q` 照 3 節的規則結束播放。
+- 播放失敗時，顯示一般的錯誤畫面。離開錯誤畫面後，回到同一個詳細頁。
+- 預告不更新觀看進度，不送進度回報。
+- 服務：只有 Netflix。Disney+ 沒有預告區塊。
+
+播放路徑由加密訊號決定：
+
+- manifest 與 init segment 都沒有加密訊號：影片用 libav 在本程序解碼。不取 license，不送 release。
+- 有任何 1 個加密訊號：走 CDM 的 `DecryptAndDecodeFrame`，取 license。結束時先釋放 license，再回到詳細頁。這時不改用 libav，不另找不加密的串流。
+- 加密訊號：manifest 的 DRM 欄位、`tenc`、`pssh`、`encv`、`enca`。
+- Netflix 的預告 manifest 格式見 `docs/catalog/api.md`。
+
+log（設 `NFVIEW_UI_LAYOUT=1` 時才有 `[ui] layout trailer`）：
+
+| log | 時機 |
+|---|---|
+| `[ui] t=<秒> detail trailer=<yes\|no>` | 詳細頁的資料載入完成 |
+| `[ui] t=<秒> trailer start` | 按下預告項目 |
+| `[trailer] clear` 或 `[trailer] encrypted` | 判斷加密後，1 行 |
+| `[ui] t=<秒> trailer end reason=<eof\|back\|quit\|error>` | 結束播放。有 license 時，在 `license released` 之後 |
+| `[ui] layout trailer id=<片子 id> section=<yes\|no> item=<x,y,w,h> focus=<trailer\|other>` | 畫詳細頁時 |
+
+log 不印預告 id。播預告時，`[browse]` 的播放紀錄（`play prepare`、`playing`、`license request`、`play end`）印 `id=trailer`，不印預告 id。
+
+假目錄的片名用 `trailer` 欄位設預告：`"trailer": {"id": <預告 id>, "content": "clear" 或 "encrypted"}`。`clear` 播公開測試內容 Angel One 的不加密版（60 秒）。`encrypted` 播 Sintel（有加密，取 license）。`tests/fixtures/browse/titles-ux-trailer.json` 有下列測試片。在搜尋頁輸入 `預告測試` 可以找到：
+
+| id | 片子 | 預告 |
+|---|---|---|
+| 89401 | 電影 | 不加密 |
+| 89402 | 電影 | 有加密 |
+| 89403 | 電影 | 沒有預告 |
+| 89404 | 1 季 3 集的影集 | 不加密 |
+
+視窗高度 720 時，影集的選集清單只顯示 1 集，預告項目的標題超出視窗下緣。
 
 #### 假目錄的詳細頁測試片
 

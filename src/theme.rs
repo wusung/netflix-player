@@ -532,6 +532,24 @@ pub mod detail {
     pub const STILL_W: f32 = 144.0;
     /// Height of the episode still.
     pub const STILL_H: f32 = 81.0;
+
+    // --- 預告及更多資訊（UX-TRAILER-BTN, REQ-UX-072; web client values, `docs/qa/NF-OBS-TRAILER.md` item 23） ---
+    /// Heading of the section.
+    pub const FONT_TRAILER_HEADING: f32 = 24.0;
+    /// Title under the thumbnail of an item.
+    pub const FONT_TRAILER_TITLE: f32 = 16.0;
+    /// Thumbnail of an item: 242x137.
+    pub const TRAILER_W: f32 = 242.0;
+    pub const TRAILER_H: f32 = 137.0;
+    /// Heading line height (35 on the web client).
+    pub const TRAILER_HEADING_H: f32 = 35.0;
+    /// Space above the section, and between the heading and the item.
+    pub const TRAILER_GAP: f32 = 12.0;
+    /// Space between the thumbnail and its title, and the title line.
+    pub const TRAILER_TITLE_GAP: f32 = 6.0;
+    pub const TRAILER_TITLE_H: f32 = 22.0;
+    /// The whole section: gap, heading, gap, thumbnail, title.
+    pub const TRAILER_SECTION_H: f32 = TRAILER_GAP + TRAILER_HEADING_H + TRAILER_GAP + TRAILER_H + TRAILER_TITLE_GAP + TRAILER_TITLE_H;
 }
 
 pub mod profile {

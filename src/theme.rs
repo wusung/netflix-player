@@ -475,20 +475,45 @@ pub mod detail {
     pub const EP_BG: Color32 = Color32::from_gray(32);
     /// Episode still placeholder when there is no image.
     pub const STILL_BG: Color32 = Color32::from_gray(70);
+    // Button row, progress and info lines (UX-DETAIL-FILL, `docs/design/UX-DETAIL-FILL.md`).
+    // Button values: `docs/qa/NF-OBS-TRAILER.md` item 23 (white play button, grey round buttons).
+    /// Play button: fill and its text and triangle.
+    pub const PLAY_BG: Color32 = Color32::WHITE;
+    pub const PLAY_FG: Color32 = Color32::BLACK;
+    /// Play button under the mouse.
+    pub const PLAY_BG_HOVER: Color32 = Color32::from_gray(205);
+    /// Round button (我的清單): fill rgba(42, 42, 42, 0.6), and under the mouse.
+    pub const ROUND_BG: Color32 = Color32::from_rgba_unmultiplied_const(42, 42, 42, 153);
+    pub const ROUND_BG_HOVER: Color32 = Color32::from_rgba_unmultiplied_const(80, 80, 80, 200);
+    /// Ring and icon of a round button.
+    pub const ROUND_RING: Color32 = Color32::from_gray(170);
+    pub const ROUND_ICON: Color32 = Color32::WHITE;
+    /// Minutes text right of the details progress bar (REQ-UX-077).
+    pub const PROGRESS_TEXT: Color32 = Color32::from_gray(210);
+    /// Info lines (REQ-UX-078): year and kind text, the rating reason.
+    pub const FACT: Color32 = Color32::from_gray(190);
+    /// Frame of the quality mark and of the rating box.
+    pub const BADGE_RING: Color32 = Color32::from_gray(150);
 
     // --- 字級 ---
     /// Title in the header.
     pub const FONT_TITLE: f32 = 32.0;
-    /// Label of the play button.
-    pub const FONT_PLAY: f32 = 18.0;
+    /// Label of the play button (16px, NF-OBS-TRAILER item 23).
+    pub const FONT_PLAY: f32 = 16.0;
+    /// Minutes text of the progress line (REQ-UX-077).
+    pub const FONT_PROGRESS: f32 = 16.0;
+    /// Info lines: year, kind text, rating reason (REQ-UX-078).
+    pub const FONT_FACT: f32 = 16.0;
+    /// Quality mark and rating in their frames.
+    pub const FONT_BADGE: f32 = 13.0;
+    /// "第 N 季第 M 集：集名" over the synopsis (REQ-UX-067).
+    pub const FONT_EP_HEAD: f32 = 18.0;
     /// Key hints next to the play button.
     pub const FONT_KEYS: f32 = 15.0;
-    /// Meta line (year, rating, runtime, seasons).
-    pub const FONT_META: f32 = 16.0;
     /// Synopsis of the title.
     pub const FONT_SYNOPSIS: f32 = 16.0;
-    /// "選集" heading.
-    pub const FONT_HEADING: f32 = 20.0;
+    /// "集數" heading (REQ-UX-013).
+    pub const FONT_HEADING: f32 = 22.0;
     /// Loading text of the season list and the episode list.
     pub const FONT_STATUS: f32 = 16.0;
     /// Season drop-down list: selected text and entries.
@@ -505,9 +530,22 @@ pub mod detail {
     // --- 間距 ---
     /// Side margin of the panel content (and around the panel).
     pub const MARGIN: f32 = 32.0;
-    /// Space between the play button and the 我的清單 button, and between that one and the key
-    /// hints (UX-MYLIST).
-    pub const LIST_GAP: f32 = 12.0;
+    /// Space between the buttons of the button row (REQ-UX-079).
+    pub const BUTTON_GAP: f32 = 8.0;
+    /// Space between the last button and the key hints.
+    pub const KEYS_GAP: f32 = 16.0;
+    /// Space between the header bottom and the button row bottom.
+    pub const ROW_BOTTOM: f32 = 16.0;
+    /// Space between the progress line and the button row, and between the title and the
+    /// progress line (or the button row without one).
+    pub const PROGRESS_GAP: f32 = 12.0;
+    /// Space between the progress bar and its minutes text.
+    pub const PROGRESS_TEXT_GAP: f32 = 12.0;
+    /// Space between the parts of an info line, and between the 2 lines.
+    pub const FACT_GAP: f32 = 8.0;
+    pub const FACT_LINE_GAP: f32 = 6.0;
+    /// Inner side space of the quality mark and of the rating box.
+    pub const BADGE_PAD: f32 = 6.0;
 
     // --- 圓角 ---
     /// Details panel background.
@@ -516,16 +554,39 @@ pub mod detail {
     pub const RADIUS_HEADER: f32 = 8.0;
     /// Episode line background and focus ring.
     pub const RADIUS_EP: f32 = 4.0;
-    /// Keyboard focus ring (`ACCENT`) of the play and 我的清單 buttons (UX-MYLIST).
+    /// Play button and its keyboard focus ring (`ACCENT`, 4px, NF-OBS-TRAILER item 23).
     pub const RADIUS_BUTTON_FOCUS: f32 = 4.0;
+    /// Quality mark and rating box.
+    pub const RADIUS_BADGE: f32 = 3.0;
     /// Episode still placeholder.
     pub const RADIUS_STILL: f32 = 2.0;
 
     // --- 尺寸 ---
     /// Widest panel.
     pub const PANEL_W: f32 = 1000.0;
-    /// Backdrop band at the top of the panel, with the title and the play button.
+    /// Backdrop band at the top of the panel, with the title, the progress line and the button
+    /// row.
     pub const HEADER_H: f32 = 220.0;
+    /// Dark band at the bottom of the header (`HEADER_SHADE`).
+    pub const HEADER_SHADE_H: f32 = 120.0;
+    /// Play button: height and least width (124x40, NF-OBS-TRAILER item 23); the triangle and
+    /// the side spaces.
+    pub const BUTTON_H: f32 = 40.0;
+    pub const PLAY_MIN_W: f32 = 124.0;
+    pub const PLAY_ICON: f32 = 14.0;
+    pub const PLAY_PAD: f32 = 18.0;
+    /// Round button diameter (38, NF-OBS-TRAILER item 23).
+    pub const ROUND: f32 = 38.0;
+    /// Details progress bar (REQ-UX-077): width and height.
+    pub const PROGRESS_W: f32 = 240.0;
+    pub const PROGRESS_H: f32 = 4.0;
+    /// Left column of the info area (REQ-UX-067): part of the content width. The right column
+    /// (REQ-UX-012) starts `COL_GAP` right of it.
+    pub const LEFT_COL: f32 = 0.62;
+    pub const COL_GAP: f32 = 32.0;
+    /// Right column lines: font, the space between them.
+    pub const FONT_RIGHT: f32 = 15.0;
+    pub const RIGHT_LINE_GAP: f32 = 10.0;
     /// One episode line, and its still (16:9).
     pub const EP_H: f32 = 92.0;
     /// Width of the episode still.

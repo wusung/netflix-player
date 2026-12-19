@@ -184,6 +184,28 @@ pub struct Details {
     pub backdrop: Option<Image>,
     /// A show: the episode the service plays next (UX-DETAILS, REQ-UX-011). None: not known.
     pub current_episode: Option<EpisodeRef>,
+    /// Kind text, quality mark and rating reason of the details page (UX-DETAIL-FILL).
+    pub extra: Box<DetailsExtra>,
+}
+
+/// The texts of the info lines of the details page (UX-DETAIL-FILL, REQ-UX-078). Each is None
+/// when the service gives none: the page then shows nothing in its place. **[待觀察]** Netflix
+/// (`handoff/NF-OBS-NEXT-pm.md` items 36, 37): no field is parsed before the observation, so
+/// only the fake catalog sets them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DetailsExtra {
+    /// Kind or episode-count text after the year, e.g. "迷你影集".
+    pub kind_text: Option<String>,
+    /// Quality mark, e.g. "高畫質" (REQ-STY-005).
+    pub quality: Option<String>,
+    /// Reason of the rating, e.g. "成癮物質".
+    pub maturity_reason: Option<String>,
+    /// Right column of the details page (REQ-UX-012): cast, genres, and the traits ("節目性質" of
+    /// a show, "電影性質" of a movie). Empty: the line is not drawn. **[待觀察]** Netflix
+    /// (`DetailModal`, a request omniplay does not send): empty.
+    pub cast: Vec<String>,
+    pub genres: Vec<String>,
+    pub traits: Vec<String>,
 }
 
 /// An episode named by a show (`Details::current_episode`).
@@ -1041,6 +1063,8 @@ impl Catalog {
             track_id: num(tracks.and_then(|t| t.get(track_key))),
             backdrop: image(&g, v, "boxarts", BACKDROP),
             current_episode: (kind == Kind::Show).then(|| current_episode(&g, v)).flatten(),
+            // REQ-UX-078: the fields are not observed yet (NF-OBS-NEXT items 36, 37).
+            extra: Default::default(),
         };
         self.store(epoch, |st, at| {
             st.details.insert(id, Cached { at, value: d.clone() });
@@ -2977,6 +3001,7 @@ mod tests {
                 track_id: Some(14170286),
                 backdrop: Some(Image { url: "https://example.invalid/big.jpg?x=1".into(), width: 1920, height: 1080 }),
                 current_episode: None,
+                extra: Default::default(),
             }
         );
         assert_eq!(t.cat.details(22222301).unwrap().track_id, Some(14170289), "episode track id");
@@ -4501,6 +4526,7 @@ mod tests {
             track_id: None,
             backdrop: None,
             current_episode: None,
+            extra: Default::default(),
         };
         t.cat.store(epoch, |st, at| {
             st.details.insert(1, Cached { at, value: d.clone() });

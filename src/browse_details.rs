@@ -1,27 +1,37 @@
 //! Details page over the page it came from, play label, episode list (UX-DETAILS, REQ-UX-010,
-//! 011, 013).
+//! 011, 013), button row, progress and info lines (UX-DETAIL-FILL, REQ-UX-067, 077 to 079).
+//! Layout and values: `docs/design/UX-DETAIL-FILL.md`.
 //!
 //! - Over the page it was opened from (REQ-UX-010): the home page (or the search page) is drawn
 //!   as it is, under a dark layer, and takes no input. The details page is a panel on top. The
 //!   page under it keeps its state (focus, scroll, search text and results). `Esc`, 關閉, a click
 //!   on the dark layer or 返回 go back to it. After a play the details page is still open.
-//! - Play button (REQ-UX-011). Movie: "繼續播放" when the play starts at the bookmark
+//! - Play button (REQ-UX-011). Movie: "接續播放" when the play starts at the bookmark
 //!   (`playreport::start_position_s` > 0), else "播放". Show: the episode of `pick_episode` with
-//!   its season and number, for example "繼續播放 第 1 季第 3 集". It is picked once, when the
+//!   its season and number, for example "接續播放 第 1 季第 3 集". It is picked once, when the
 //!   details and the episodes are loaded (`Model::settle_pick`); the episode focus goes to it,
 //!   so `Enter` plays it too. No bookmark data (Disney+): "播放 第 1 季第 1 集".
-//! - Episodes (REQ-UX-013): still, number, title, runtime and synopsis; a progress bar in the
-//!   neutral colours when it has a bookmark. The stills load as the posters do (`Art`). The
-//!   seasons are a drop-down list, not shown for one season. `←` `→` still switch the season
-//!   (REQ-BRW-021).
-//! - 我的清單 button (UX-MYLIST, REQ-UX-007): right of the play button, "加入我的清單" or "移除"
-//!   (`browse_home::ListButton`), only for a service with a my list. `Tab` moves the keyboard
-//!   focus between the two buttons (a ring on the focused one), `Enter` presses the focused one.
+//! - Button row (REQ-UX-079): play, 我的清單, 評分, left to right. A button the service does not
+//!   have is not drawn and the next one moves left (`row_buttons`, `row_rects`). No service has
+//!   a rating yet (REQ-UX-008): no 評分 button.
+//! - Progress line under the title (REQ-UX-077): the movie's own bookmark, or the current
+//!   episode of a show (the card cache `Model::cur`, lead decision 112). None: no line, no space.
+//! - Info area, left column (REQ-UX-067, 078): year, kind text, quality mark; rating box and
+//!   rating reason; for a show with a current episode "第 N 季第 M 集：集名" and its synopsis,
+//!   else the title's synopsis. A part without data is not drawn.
+//! - Episodes (REQ-UX-013): heading "集數", the season name at the right (a drop-down list with 2
+//!   seasons or more). Each line: still, number, title, runtime and synopsis; a progress bar in
+//!   the neutral colours when it has a bookmark. The stills load as the posters do (`Art`).
+//!   `←` `→` still switch the season (REQ-BRW-021) while the focus is on play.
+//! - 我的清單 button (UX-MYLIST, REQ-UX-007): a round button right of the play button, "+" or a
+//!   check (`browse_home::ListButton`), only for a service with a my list. `Tab` moves the
+//!   keyboard focus between the buttons (a ring on the focused one); so do `←` `→` on a movie, a
+//!   show of one season, or from 我的清單. `Enter` presses the focused one.
 //! - Neutral colours and text only (REQ-UX-050).
 
-use crate::browse::{error_box, status, DetailsState, Load, Model};
-use crate::browse_home::ListButton;
-use crate::catalog::{Episode, Image, Kind};
+use crate::browse::{error_box, status, Cur, DetailsState, Dir, Load, Model};
+use crate::browse_home::{episode_text, minutes_text, ListButton};
+use crate::catalog::{CurrentEp, Details, Episode, Image, Kind};
 use crate::playreport::start_position_s;
 use crate::service::TitleKey;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -29,8 +39,9 @@ use std::time::Instant;
 
 // Style constants (colours, font sizes, margins, radii, sizes) live in `theme::detail`.
 use crate::theme::detail::{
-    ACCENT, BACKDROP_TINT, DIM, EP_BG, EP_BG_FOCUSED, EP_H, FONT_EP_LEN, FONT_EP_NUM, FONT_EP_SYNOPSIS, FONT_EP_TITLE, FONT_HEADING, FONT_KEYS, FONT_META, FONT_PLAY, FONT_SEASON, FONT_STATUS,
-    FONT_SYNOPSIS, FONT_TITLE, HEADER_BG, HEADER_H, HEADER_SHADE, LIST_GAP, MARGIN, PANEL_BG, PANEL_W, RADIUS_BUTTON_FOCUS, RADIUS_EP, RADIUS_HEADER, RADIUS_PANEL, RADIUS_STILL, SCRIM, STILL_BG, STILL_H, STILL_W, TRACK,
+    ACCENT, BACKDROP_TINT, BADGE_PAD, BADGE_RING, BUTTON_GAP, BUTTON_H, COL_GAP, DIM, EP_BG, EP_BG_FOCUSED, EP_H, FACT, FACT_GAP, FACT_LINE_GAP, FONT_BADGE, FONT_EP_HEAD, FONT_EP_LEN, FONT_EP_NUM, FONT_EP_SYNOPSIS, FONT_EP_TITLE, FONT_FACT, FONT_HEADING,
+    FONT_KEYS, FONT_PLAY, FONT_PROGRESS, FONT_RIGHT, FONT_SEASON, FONT_STATUS, FONT_SYNOPSIS, FONT_TITLE, HEADER_BG, HEADER_H, HEADER_SHADE, HEADER_SHADE_H, KEYS_GAP, LEFT_COL, MARGIN, PANEL_BG, PANEL_W, PLAY_BG, PLAY_BG_HOVER, PLAY_FG, PLAY_ICON, PLAY_MIN_W, PLAY_PAD,
+    PROGRESS_GAP, PROGRESS_H, PROGRESS_TEXT, PROGRESS_TEXT_GAP, PROGRESS_W, RADIUS_BADGE, RADIUS_BUTTON_FOCUS, RADIUS_EP, RADIUS_HEADER, RADIUS_PANEL, RADIUS_STILL, RIGHT_LINE_GAP, ROUND, ROUND_BG, ROUND_BG_HOVER, ROUND_ICON, ROUND_RING, ROW_BOTTOM, SCRIM, STILL_BG, STILL_H, STILL_W, TRACK,
 };
 
 /// The episode of the play button (REQ-UX-011), from the episodes of one season.
@@ -82,9 +93,10 @@ pub fn pick_episode(eps: &[Episode], current: Option<&str>) -> Option<EpPick> {
     })
 }
 
-/// Text of the play button: "播放" or "繼續播放", and for an episode its season and number.
+/// Text of the play button: "播放" or "接續播放" (the web client's word, REQ-UX-011), and for an
+/// episode its season and number.
 pub fn play_label(resume: bool, episode: Option<(u32, u32)>) -> String {
-    let verb = if resume { "繼續播放" } else { "播放" };
+    let verb = if resume { "接續播放" } else { "播放" };
     match episode {
         Some((s, n)) => format!("{verb} 第 {s} 季第 {n} 集"),
         None => verb.to_string(),
@@ -112,10 +124,171 @@ pub fn season_name(s: &crate::catalog::Season) -> String {
     if s.short_name.is_empty() { format!("第 {} 季", s.number) } else { s.short_name.clone() }
 }
 
+/// A button of the button row (REQ-UX-079).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowButton {
+    Play,
+    MyList,
+    Rate,
+}
+
+impl RowButton {
+    fn name(self) -> &'static str {
+        match self {
+            RowButton::Play => "play",
+            RowButton::MyList => "mylist",
+            RowButton::Rate => "rate",
+        }
+    }
+}
+
+/// REQ-UX-008: no service has a rating yet, so the row has no 評分 button.
+const RATE: bool = false;
+
+/// The buttons of the row, left to right: play, then 我的清單 (`list`) and 評分 (`rate`) when the
+/// service has them. The bell and the trailer sound button are not made (REQ-UX-079, 009).
+pub fn row_buttons(list: bool, rate: bool) -> Vec<RowButton> {
+    let mut v = vec![RowButton::Play];
+    if list {
+        v.push(RowButton::MyList);
+    }
+    if rate {
+        v.push(RowButton::Rate);
+    }
+    v
+}
+
+/// The rectangles of `buttons` on the row from (`left`, `top`): the play button `play_w` wide and
+/// `BUTTON_H` high, the round ones after it, `BUTTON_GAP` apart, centred on the same line. A
+/// button that is not in `buttons` takes no space.
+pub fn row_rects(left: f32, top: f32, play_w: f32, buttons: &[RowButton]) -> Vec<Rect> {
+    let mut x = left;
+    buttons
+        .iter()
+        .map(|b| {
+            let r = match b {
+                RowButton::Play => Rect::from_min_size(Pos2::new(x, top), Vec2::new(play_w, BUTTON_H)),
+                _ => Rect::from_min_size(Pos2::new(x, top + (BUTTON_H - ROUND) / 2.0), Vec2::splat(ROUND)),
+            };
+            x = r.right() + BUTTON_GAP;
+            r
+        })
+        .collect()
+}
+
+/// The button next to `from` on the row (`right`: to the right). The ends stay.
+pub fn row_step(buttons: &[RowButton], from: RowButton, right: bool) -> RowButton {
+    let i = buttons.iter().position(|b| *b == from).unwrap_or(0);
+    let j = if right { (i + 1).min(buttons.len().saturating_sub(1)) } else { i.saturating_sub(1) };
+    buttons.get(j).copied().unwrap_or(from)
+}
+
+/// The progress line (REQ-UX-077): the watched fraction and "N 分鐘/M 分鐘" (the card format,
+/// REQ-UX-006). None without a bookmark above 0 or a length: no line.
+pub fn progress_line(bookmark_s: Option<u32>, runtime_s: Option<u32>) -> Option<(f32, String)> {
+    crate::browse::watched(bookmark_s.filter(|&b| b > 0), runtime_s).map(|(f, w, t)| (f, minutes_text(w, t)))
+}
+
+/// A part of an info line (REQ-UX-078): plain text, or text in a frame (quality mark, rating).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fact {
+    Text(String),
+    Badge(String),
+}
+
+impl Fact {
+    fn name(&self) -> &'static str {
+        match self {
+            Fact::Text(_) => "text",
+            Fact::Badge(_) => "badge",
+        }
+    }
+}
+
+/// A length as on the web client: "1 小時 41 分鐘", "2 小時", "45 分鐘" (whole minutes, rounded).
+pub fn length_text(s: u32) -> String {
+    let m = (s + 30) / 60;
+    match (m / 60, m % 60) {
+        (0, m) => format!("{m} 分鐘"),
+        (h, 0) => format!("{h} 小時"),
+        (h, m) => format!("{h} 小時 {m} 分鐘"),
+    }
+}
+
+/// The 2 info lines of the left column (REQ-UX-078). Line 1: year, the length of a movie or the
+/// kind text of a show (lead, issue #379), quality mark. Line 2: rating box, rating reason. A
+/// part without data is left out; a line without parts is not drawn and takes no space.
+pub fn info_lines(x: &Details) -> [Vec<Fact>; 2] {
+    let e = &x.extra;
+    let text = |s: &Option<String>| s.as_deref().filter(|s| !s.is_empty()).map(|s| Fact::Text(s.to_string()));
+    let badge = |s: &Option<String>| s.as_deref().filter(|s| !s.is_empty()).map(|s| Fact::Badge(s.to_string()));
+    let kind = match x.kind {
+        Kind::Show => text(&e.kind_text),
+        _ => x.runtime_s.filter(|&s| s > 0).map(|s| Fact::Text(length_text(s))),
+    };
+    let one = [x.year.map(|y| Fact::Text(y.to_string())), kind, badge(&e.quality)];
+    let two = [badge(&x.maturity), text(&e.maturity_reason)];
+    [one.into_iter().flatten().collect(), two.into_iter().flatten().collect()]
+}
+
+/// The lines of the right column (REQ-UX-012): label and the values joined with ", ". The traits
+/// label is "電影性質" for a movie and "節目性質" for a show (lead, issue #379). A line without
+/// values is left out.
+pub fn right_lines(x: &Details) -> Vec<(&'static str, String)> {
+    let traits = if x.kind == Kind::Show { "節目性質" } else { "電影性質" };
+    [("演員", &x.extra.cast), ("類型", &x.extra.genres), (traits, &x.extra.traits)].into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k, v.join(", "))).collect()
+}
+
 // ---------------------------------------------------------------------------------------------
 // Page state (no egui: unit tested)
 
 impl Model {
+    /// The current episode of the show of the details page, from the card cache (`cur`, lead
+    /// decision 112). None: a movie, not read yet, none, or the read failed.
+    fn details_current(&self) -> Option<&CurrentEp> {
+        let d = self.details.as_ref().filter(|d| d.item.kind == Kind::Show)?;
+        match self.cur.get(&d.key) {
+            Some(Cur::Ready(Some(e))) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// The progress line of the details page (REQ-UX-077). A movie: its bookmark and length (the
+    /// details, else the home item). A show: its current episode (`details_current`).
+    pub fn details_progress(&self) -> Option<(f32, String)> {
+        let d = self.details.as_ref()?;
+        if d.item.kind != Kind::Show {
+            let x = d.data.as_ref();
+            return progress_line(x.and_then(|x| x.bookmark_s).or(d.item.bookmark_s), x.and_then(|x| x.runtime_s).or(d.item.runtime_s));
+        }
+        let e = self.details_current()?;
+        progress_line(e.bookmark_s, e.runtime_s)
+    }
+
+    /// The current episode of a show for the left column (REQ-UX-067): "第 N 季第 M 集：集名", and
+    /// its synopsis when its season is loaded. None: no current episode (the title's synopsis).
+    pub fn details_episode(&self) -> Option<(String, Option<String>)> {
+        let e = self.details_current()?;
+        let d = self.details.as_ref()?;
+        let synopsis = d.episodes.iter().find(|x| x.id == e.id).and_then(|x| x.synopsis.clone()).filter(|s| !s.is_empty());
+        Some((episode_text(e), synopsis))
+    }
+
+    /// `←` `→` on the button row (REQ-UX-079): the keyboard focus moves to the next button. The
+    /// ends stay. Log `details focus=<button>` as `Tab` does.
+    pub(crate) fn details_side(&mut self, dir: Dir, now: Instant) {
+        let Some(key) = self.details.as_ref().map(|d| d.key.clone()) else { return };
+        let buttons = row_buttons(self.list_button(&key).is_some(), RATE);
+        let Some(d) = self.details.as_mut() else { return };
+        let from = if d.list_focus { RowButton::MyList } else { RowButton::Play };
+        let to = row_step(&buttons, from, dir == Dir::Right);
+        if to == from {
+            return;
+        }
+        d.list_focus = to == RowButton::MyList;
+        self.log(now, format!("details focus={}", to.name()));
+    }
+
     /// The play button's episode of a show (REQ-UX-011), once the details and the episodes of
     /// the shown season are loaded. The first time only, the page may switch to another season
     /// first: the season of the service's current episode, or the next season when the last
@@ -244,15 +417,67 @@ pub struct EpDrag {
     pub list: Option<Rect>,
 }
 
+/// What `draw_details` drew: the 我的清單 button, and the `[ui] layout details` line (no title
+/// or episode name, REQ-UX-077 to 079 checks).
+pub struct Shown {
+    pub list: Option<ListShown>,
+    pub layout: Option<String>,
+}
+
+/// One info line (`info_lines`) from (`x`, `y`): its parts `FACT_GAP` apart, centred on the line.
+/// Returns its height.
+fn draw_facts(p: &egui::Painter, x: f32, y: f32, facts: &[Fact]) -> f32 {
+    let galleys: Vec<_> = facts
+        .iter()
+        .map(|f| match f {
+            Fact::Text(t) => (false, p.layout_no_wrap(t.clone(), FontId::proportional(FONT_FACT), FACT)),
+            Fact::Badge(t) => (true, p.layout_no_wrap(t.clone(), FontId::proportional(FONT_BADGE), Color32::WHITE)),
+        })
+        .collect();
+    let h = galleys.iter().map(|(b, g)| g.size().y + if *b { 4.0 } else { 0.0 }).fold(0.0, f32::max);
+    let cy = y + h / 2.0;
+    let mut x = x;
+    for (badge, g) in galleys {
+        let size = g.size();
+        if badge {
+            let r = Rect::from_min_size(Pos2::new(x, cy - size.y / 2.0 - 2.0), Vec2::new(size.x + 2.0 * BADGE_PAD, size.y + 4.0));
+            p.rect_stroke(r, RADIUS_BADGE, Stroke::new(1.0, BADGE_RING), StrokeKind::Inside);
+            p.galley(Pos2::new(x + BADGE_PAD, cy - size.y / 2.0), g, Color32::WHITE);
+            x = r.right() + FACT_GAP;
+        } else {
+            p.galley(Pos2::new(x, cy - size.y / 2.0), g, FACT);
+            x += size.x + FACT_GAP;
+        }
+    }
+    h
+}
+
+/// A round button of the row (REQ-UX-079): fill, ring and icon (`+`, or a check for "移除").
+fn draw_round(p: &egui::Painter, r: Rect, hovered: bool, check: bool) {
+    let c = r.center();
+    p.circle_filled(c, ROUND / 2.0, if hovered { ROUND_BG_HOVER } else { ROUND_BG });
+    p.circle_stroke(c, ROUND / 2.0 - 1.0, Stroke::new(2.0, ROUND_RING));
+    let s = Stroke::new(2.0, ROUND_ICON);
+    if check {
+        p.line(vec![c + Vec2::new(-7.0, 0.0), c + Vec2::new(-2.0, 5.0), c + Vec2::new(7.0, -5.0)], s);
+    } else {
+        p.line_segment([c + Vec2::new(-7.0, 0.0), c + Vec2::new(7.0, 0.0)], s);
+        p.line_segment([c + Vec2::new(0.0, -7.0), c + Vec2::new(0.0, 7.0)], s);
+    }
+}
+
+fn rect_text(r: Rect) -> String {
+    format!("{:.0},{:.0},{:.0},{:.0}", r.left(), r.top(), r.width(), r.height())
+}
+
 /// The details page as a panel over the page under it (drawn before, in `area`). `tex`: the
-/// texture of an image of a title or an episode (the poster loader of `browse.rs`). Returns the
-/// 我的清單 button when it is drawn.
+/// texture of an image of a title or an episode (the poster loader of `browse.rs`).
 /// `ep_pos`: the animated first episode line (UX-SMOOTH-SCROLL, `DetailsState::ep_top` is the
 /// target).
-pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>, ep_pos: f32, drag: &mut EpDrag, now: Instant) -> Option<ListShown> {
+pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn FnMut(&egui::Context, &TitleKey, &Image) -> Option<egui::TextureId>, ep_pos: f32, drag: &mut EpDrag, now: Instant) -> Shown {
     let list = m.details.as_ref().and_then(|d| m.list_button(&d.key));
-    let mut shown = None;
-    let d = m.details.as_ref()?;
+    let mut shown = Shown { list: None, layout: None };
+    let Some(d) = m.details.as_ref() else { return shown };
     // The dark layer: a click on it closes the page. The panel takes the clicks on it.
     let mut hit = None;
     ui.painter().rect_filled(area, 0.0, SCRIM);
@@ -265,39 +490,83 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     let p = ui.painter_at(panel);
     p.rect_filled(panel, RADIUS_PANEL, PANEL_BG);
 
-    // Header: backdrop, title, play button, close button.
+    // Header: backdrop, title, progress line, button row, close button.
     let header = Rect::from_min_size(panel.min, Vec2::new(panel.width(), HEADER_H));
     match d.data.as_ref().and_then(|x| x.backdrop.as_ref()).and_then(|bd| tex(ui.ctx(), &d.key, bd)) {
         Some(t) => p.image(t, header, cover_uv(header), BACKDROP_TINT),
         None => p.rect_filled(header, RADIUS_HEADER, HEADER_BG),
     };
-    let bottom = Rect::from_min_max(Pos2::new(header.left(), header.bottom() - 90.0), header.max);
+    let bottom = Rect::from_min_max(Pos2::new(header.left(), header.bottom() - HEADER_SHADE_H), header.max);
     p.rect_filled(bottom, 0.0, HEADER_SHADE);
     let left = panel.left() + MARGIN;
     let wrap = (panel.width() - 2.0 * MARGIN).max(200.0);
+    let row_top = header.bottom() - ROW_BOTTOM - BUTTON_H;
+    // Progress line (REQ-UX-077): bar and minutes, centred on one line above the buttons.
+    let progress = m.details_progress();
+    let mut title_bottom = row_top - PROGRESS_GAP;
+    let mut layout = vec![format!("[ui] layout details id={}", d.key.id)];
+    match &progress {
+        Some((f, text)) => {
+            let g = p.layout_no_wrap(text.clone(), FontId::proportional(FONT_PROGRESS), PROGRESS_TEXT);
+            let cy = row_top - PROGRESS_GAP - g.size().y / 2.0;
+            let track = Rect::from_min_size(Pos2::new(left, cy - PROGRESS_H / 2.0), Vec2::new(PROGRESS_W, PROGRESS_H));
+            p.rect_filled(track, PROGRESS_H / 2.0, TRACK);
+            p.rect_filled(Rect::from_min_size(track.min, Vec2::new(PROGRESS_W * f, PROGRESS_H)), PROGRESS_H / 2.0, ACCENT);
+            layout.push(format!("progress={f:.3}:{text} bar={} text_x={:.0}", rect_text(track), track.right() + PROGRESS_TEXT_GAP));
+            p.galley(Pos2::new(track.right() + PROGRESS_TEXT_GAP, cy - g.size().y / 2.0), g.clone(), PROGRESS_TEXT);
+            title_bottom = cy - g.size().y / 2.0 - PROGRESS_GAP;
+        }
+        None => layout.push("progress=-".to_string()),
+    }
     let title = d.data.as_ref().map_or(d.item.title.clone(), |x| x.title.clone());
-    let by = header.bottom() - 56.0;
     let g = p.layout(title, FontId::proportional(FONT_TITLE), Color32::WHITE, wrap);
-    p.galley(Pos2::new(left, by - 12.0 - g.size().y), g, Color32::WHITE);
+    p.galley(Pos2::new(left, title_bottom - g.size().y), g, Color32::WHITE);
     if d.load == Load::Ready {
+        // Button row (REQ-UX-079): play, then the round buttons the service has.
         let (label, can) = button(d);
-        let width = |label: &str| (label.chars().count() as f32 * 18.0 + 40.0).max(120.0);
-        let b = Rect::from_min_size(Pos2::new(left, by), Vec2::new(width(&label), 40.0));
-        if ui.put(b, egui::Button::new(egui::RichText::new(label).size(FONT_PLAY))).clicked() && can {
-            hit = Some(Hit::Play);
-        }
-        let mut right = b.right();
-        if let Some(lb) = list {
-            let r = Rect::from_min_size(Pos2::new(b.right() + LIST_GAP, by), Vec2::new(width(lb.label()), 40.0));
-            if ui.put(r, egui::Button::new(egui::RichText::new(lb.label()).size(FONT_PLAY))).clicked() {
-                hit = Some(Hit::List);
+        let lg = p.layout_no_wrap(label, FontId::proportional(FONT_PLAY), PLAY_FG);
+        let play_w = (PLAY_PAD + PLAY_ICON + BUTTON_GAP + lg.size().x + PLAY_PAD).max(PLAY_MIN_W);
+        let kinds = row_buttons(list.is_some(), RATE);
+        let rects = row_rects(left, row_top, play_w, &kinds);
+        let focus = if d.list_focus { RowButton::MyList } else { RowButton::Play };
+        let mut parts = Vec::new();
+        for (k, r) in kinds.iter().zip(&rects) {
+            let resp = ui.interact(*r, egui::Id::unique(("details-button", k.name())), Sense::click());
+            let (hovered, clicked) = (resp.hovered(), resp.clicked());
+            match k {
+                RowButton::Play => {
+                    p.rect_filled(*r, RADIUS_BUTTON_FOCUS, if hovered { PLAY_BG_HOVER } else { PLAY_BG });
+                    let (x, cy) = (r.left() + PLAY_PAD, r.center().y);
+                    let h = PLAY_ICON / 2.0;
+                    p.add(egui::Shape::convex_polygon(vec![Pos2::new(x, cy - h), Pos2::new(x + PLAY_ICON * 0.87, cy), Pos2::new(x, cy + h)], PLAY_FG, Stroke::NONE));
+                    p.galley(Pos2::new(x + PLAY_ICON + BUTTON_GAP, cy - lg.size().y / 2.0), lg.clone(), PLAY_FG);
+                    if clicked && can {
+                        hit = Some(Hit::Play);
+                    }
+                }
+                RowButton::MyList => {
+                    let Some(lb) = list else { continue };
+                    draw_round(&p, *r, hovered, lb.in_list);
+                    resp.on_hover_text(lb.label());
+                    if clicked {
+                        hit = Some(Hit::List);
+                    }
+                    shown.list = Some(ListShown { rect: *r, button: lb, focused: d.list_focus });
+                }
+                // REQ-UX-008: not shown before a service has a rating (`RATE`).
+                RowButton::Rate => draw_round(&p, *r, hovered, false),
             }
-            // The keyboard focus (`Tab`): a ring on the play button or on this one.
-            let ring = if d.list_focus { r } else { b };
-            ui.painter().rect_stroke(ring, RADIUS_BUTTON_FOCUS, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
-            shown = Some(ListShown { rect: r, button: lb, focused: d.list_focus });
-            right = r.right();
+            parts.push(format!("{}:{}", k.name(), rect_text(*r)));
         }
+        // The keyboard focus (`Tab`, `←` `→`): a ring on the focused button.
+        if let Some(r) = kinds.iter().position(|k| *k == focus).map(|i| rects[i]) {
+            match focus {
+                RowButton::Play => ui.painter().rect_stroke(r, RADIUS_BUTTON_FOCUS, Stroke::new(2.0, ACCENT), StrokeKind::Outside),
+                _ => ui.painter().circle_stroke(r.center(), ROUND / 2.0 + 3.0, Stroke::new(2.0, ACCENT)),
+            };
+        }
+        layout.push(format!("buttons={} focus={}", parts.join(";"), focus.name()));
+        let right = rects.last().map_or(left, |r| r.right());
         let keys = match d.item.kind {
             Kind::Show if season_menu(d) => "Enter：播放選取的集　↑↓：選集　←→：換季　Esc：關閉",
             Kind::Show => "Enter：播放選取的集　↑↓：選集　Esc：關閉",
@@ -309,7 +578,7 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
             Some(_) => format!("Tab：換按鈕　{keys}"),
             None => keys.to_string(),
         };
-        p.text(Pos2::new(right + 16.0, b.center().y), Align2::LEFT_CENTER, keys, FontId::proportional(FONT_KEYS), DIM);
+        p.text(Pos2::new(right + KEYS_GAP, row_top + BUTTON_H / 2.0), Align2::LEFT_CENTER, keys, FontId::proportional(FONT_KEYS), DIM);
     }
     let close = Rect::from_min_size(Pos2::new(header.right() - 96.0, header.top() + 12.0), Vec2::new(84.0, 32.0));
     if ui.put(close, egui::Button::new("關閉 Esc")).clicked() {
@@ -317,7 +586,7 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
     }
 
     let body = Rect::from_min_max(Pos2::new(panel.left(), header.bottom()), panel.max);
-    let mut y = body.top() + 14.0;
+    let mut y = body.top() + 16.0;
     match &d.load {
         Load::Failed(msg) => {
             if error_box(ui, body, msg) {
@@ -332,36 +601,62 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
         Load::Ready => {}
     }
     let Some(x) = d.data.as_ref() else { return apply(m, hit, None, now, shown) };
-    let mut meta = Vec::new();
-    if let Some(yr) = x.year {
-        meta.push(yr.to_string());
+    // Info area: left column (REQ-UX-067, 078), right column (REQ-UX-012).
+    let left_w = (wrap * LEFT_COL).max(200.0);
+    let lines = info_lines(x);
+    let mut names = Vec::new();
+    for (i, line) in lines.iter().enumerate().filter(|(_, l)| !l.is_empty()) {
+        y += draw_facts(&p, left, y, line) + FACT_LINE_GAP;
+        names.push(format!("line{}={}", i + 1, line.iter().map(Fact::name).collect::<Vec<_>>().join(",")));
     }
-    if let Some(r) = &x.maturity {
-        meta.push(r.clone());
+    if !names.is_empty() {
+        y += 10.0 - FACT_LINE_GAP;
     }
-    if let Some(r) = x.runtime_s {
-        meta.push(format!("{} 分鐘", r.div_ceil(60)));
-    }
-    if let Some(n) = x.season_count {
-        meta.push(format!("{n} 季"));
-    }
-    let g = p.layout_no_wrap(meta.join("  ·  "), FontId::proportional(FONT_META), DIM);
-    p.galley(Pos2::new(left, y), g.clone(), DIM);
-    y += g.size().y + 8.0;
-    let mut job = egui::text::LayoutJob::simple(x.synopsis.clone(), FontId::proportional(FONT_SYNOPSIS), Color32::WHITE, wrap);
+    let episode = m.details_episode();
+    let synopsis = match &episode {
+        Some((head, syn)) => {
+            let mut job = egui::text::LayoutJob::simple_singleline(head.clone(), FontId::proportional(FONT_EP_HEAD), Color32::WHITE);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(left_w);
+            let g = ui.fonts_mut(|f| f.layout_job(job));
+            p.galley(Pos2::new(left, y), g.clone(), Color32::WHITE);
+            y += g.size().y + 8.0;
+            syn.clone().unwrap_or_else(|| x.synopsis.clone())
+        }
+        None => x.synopsis.clone(),
+    };
+    let mut job = egui::text::LayoutJob::simple(synopsis, FontId::proportional(FONT_SYNOPSIS), Color32::WHITE, left_w);
     job.wrap.max_rows = 3;
     let g = ui.fonts_mut(|f| f.layout_job(job));
     p.galley(Pos2::new(left, y), g.clone(), Color32::WHITE);
-    y += g.size().y + 16.0;
+    let left_bottom = y + g.size().y;
+    let rx = left + left_w + COL_GAP;
+    let rw = (panel.right() - MARGIN - rx).max(80.0);
+    let mut ry = body.top() + 16.0;
+    let right = right_lines(x);
+    for (label, values) in &right {
+        let mut job = egui::text::LayoutJob::default();
+        job.append(&format!("{label}："), 0.0, egui::TextFormat::simple(FontId::proportional(FONT_RIGHT), DIM));
+        job.append(values, 0.0, egui::TextFormat::simple(FontId::proportional(FONT_RIGHT), Color32::WHITE));
+        job.wrap.max_width = rw;
+        job.wrap.max_rows = 2;
+        let g = ui.fonts_mut(|f| f.layout_job(job));
+        p.galley(Pos2::new(rx, ry), g.clone(), Color32::WHITE);
+        ry += g.size().y + RIGHT_LINE_GAP;
+    }
+    y = left_bottom.max(ry - RIGHT_LINE_GAP) + 16.0;
+    names.push(format!("episode={} right={}", if episode.is_some() { "yes" } else { "no" }, if right.is_empty() { "-".to_string() } else { right.iter().map(|(l, _)| *l).collect::<Vec<_>>().join(",") }));
+    layout.extend(names);
     if d.item.kind != Kind::Show {
+        shown.layout = Some(layout.join(" "));
         return apply(m, hit, None, now, shown);
     }
 
-    // Episodes: heading, season drop-down list, then the list.
-    p.text(Pos2::new(left, y + 16.0), Align2::LEFT_CENTER, "選集", FontId::proportional(FONT_HEADING), Color32::WHITE);
-    match &d.seasons_load {
+    // Episodes: heading "集數", the season name or drop-down list at the right, then the list.
+    p.text(Pos2::new(left, y + 16.0), Align2::LEFT_CENTER, "集數", FontId::proportional(FONT_HEADING), Color32::WHITE);
+    let season = match &d.seasons_load {
         Some(Load::Loading) => {
-            p.text(Pos2::new(left + 64.0, y + 16.0), Align2::LEFT_CENTER, "載入季清單…", FontId::proportional(FONT_STATUS), DIM);
+            p.text(Pos2::new(left + 80.0, y + 16.0), Align2::LEFT_CENTER, "載入季清單…", FontId::proportional(FONT_STATUS), DIM);
+            "-"
         }
         Some(Load::Failed(msg)) => {
             if error_box(ui, Rect::from_min_max(Pos2::new(body.left(), y), body.max), msg) {
@@ -381,9 +676,19 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
                     }
                 });
             });
+            "menu"
         }
-        _ => {}
-    }
+        // One season: its name, not a menu (REQ-UX-013).
+        _ => match d.seasons.get(d.season) {
+            Some(s) => {
+                p.text(Pos2::new(panel.right() - MARGIN, y + 16.0), Align2::RIGHT_CENTER, season_name(s), FontId::proportional(FONT_SEASON), Color32::WHITE);
+                "name"
+            }
+            None => "-",
+        },
+    };
+    layout.push(format!("season={season}"));
+    shown.layout = Some(layout.join(" "));
     y += 44.0;
     let list = Rect::from_min_max(Pos2::new(left, y), Pos2::new(panel.right() - MARGIN, panel.bottom() - 8.0));
     let vis = ((list.height() / EP_H) as usize).max(1);
@@ -452,7 +757,7 @@ pub fn draw_details(ui: &mut egui::Ui, area: Rect, m: &mut Model, tex: &mut dyn 
 }
 
 /// Act on `hit` after the drawing; `vis`: the episode lines that fit. Returns `shown`.
-fn apply(m: &mut Model, hit: Option<Hit>, vis: Option<usize>, now: Instant, shown: Option<ListShown>) -> Option<ListShown> {
+fn apply(m: &mut Model, hit: Option<Hit>, vis: Option<usize>, now: Instant, shown: Shown) -> Shown {
     if let (Some(v), Some(d)) = (vis, m.details.as_mut()) {
         d.ep_vis = v;
     }
@@ -558,8 +863,8 @@ mod tests {
     #[test]
     fn labels() {
         assert_eq!(play_label(false, None), "播放");
-        assert_eq!(play_label(true, None), "繼續播放");
-        assert_eq!(play_label(true, Some((1, 3))), "繼續播放 第 1 季第 3 集");
+        assert_eq!(play_label(true, None), "接續播放");
+        assert_eq!(play_label(true, Some((1, 3))), "接續播放 第 1 季第 3 集");
         assert_eq!(play_label(false, Some((2, 1))), "播放 第 2 季第 1 集");
     }
 
@@ -572,12 +877,12 @@ mod tests {
         m.enter(t);
         assert_eq!(m.play.take().map(|p| p.id.id), Some("89201".to_string()));
         m.back(t);
-        assert_eq!(open(&mut m, &f, "89202", t).0, "繼續播放");
+        assert_eq!(open(&mut m, &f, "89202", t).0, "接續播放");
         // Watched movie: from 0, so "播放".
         m.details.as_mut().unwrap().data.as_mut().unwrap().bookmark_s = Some(5200);
         assert_eq!(button(m.details.as_ref().unwrap()).0, "播放");
         m.back(t);
-        assert_eq!(open(&mut m, &f, "89203", t), ("繼續播放 第 1 季第 3 集".to_string(), true));
+        assert_eq!(open(&mut m, &f, "89203", t), ("接續播放 第 1 季第 3 集".to_string(), true));
         let d = m.details.as_ref().unwrap();
         assert_eq!((d.season, d.ep_focus), (0, 2), "the focus on the pick");
         assert!(m.logs.iter().any(|l| l.contains("play pick season=1 episode=3 id=89203103 resume=true")));
@@ -591,7 +896,7 @@ mod tests {
         m.move_focus(Dir::Right, t);
         settle(&mut m, &f, t);
         assert_eq!(m.details.as_ref().unwrap().season, 1);
-        assert_eq!(button(m.details.as_ref().unwrap()).0, "繼續播放 第 1 季第 3 集", "the pick stays");
+        assert_eq!(button(m.details.as_ref().unwrap()).0, "接續播放 第 1 季第 3 集", "the pick stays");
         m.play_button(t);
         assert_eq!(m.play, None);
         settle(&mut m, &f, t);
@@ -603,7 +908,7 @@ mod tests {
     fn current_episode_season() {
         let f = fake();
         let (mut m, t) = ready(&f, ServiceId::Netflix);
-        assert_eq!(open(&mut m, &f, "89205", t).0, "繼續播放 第 2 季第 2 集");
+        assert_eq!(open(&mut m, &f, "89205", t).0, "接續播放 第 2 季第 2 集");
         let d = m.details.as_ref().unwrap();
         assert_eq!((d.season, d.ep_focus, d.episodes[d.ep_focus].id.as_str()), (1, 1, "89205202"));
         // Details after the seasons: the page switches once, then picks.
@@ -617,7 +922,7 @@ mod tests {
             m.apply(Done { job, pgen, reply }, t);
         }
         settle(&mut m, &f, t);
-        assert_eq!(button(m.details.as_ref().unwrap()).0, "繼續播放 第 2 季第 2 集");
+        assert_eq!(button(m.details.as_ref().unwrap()).0, "接續播放 第 2 季第 2 集");
         // All of season 1 watched, no current: the next season's first episode.
         let mut d = m.details.take().unwrap();
         d.data.as_mut().unwrap().current_episode = None;
@@ -630,7 +935,7 @@ mod tests {
         m.settle_pick(t);
         settle(&mut m, &f, t);
         let d = m.details.as_ref().unwrap();
-        assert_eq!((d.season, button(d).0.as_str()), (1, "繼續播放 第 2 季第 2 集"), "season 2: its own bookmark");
+        assert_eq!((d.season, button(d).0.as_str()), (1, "接續播放 第 2 季第 2 集"), "season 2: its own bookmark");
     }
 
     /// REQ-UX-013: the season list only with 2 seasons or more; still and synopsis per episode.
@@ -730,7 +1035,7 @@ mod tests {
         assert_eq!((m.page(), m.details.as_ref().map(|d| d.item.id.clone())), (PageKind::Details, Some(item.id.clone())), "Enter");
         assert_eq!(m.play, None, "Enter: no play");
         assert!(!m.logs.iter().any(|l| l.contains("play start")), "{:?}", m.logs);
-        assert_eq!(button(m.details.as_ref().unwrap()), ("繼續播放".to_string(), true));
+        assert_eq!(button(m.details.as_ref().unwrap()), ("接續播放".to_string(), true));
         m.play_button(t);
         let req = m.play.take().expect("the play button plays");
         assert_eq!((req.id.id.as_str(), m.play_title(&req).start_s), (item.id.as_str(), 1140));
@@ -816,4 +1121,131 @@ mod tests {
         assert!(m.play.is_some(), "Enter on play plays");
     }
 
+    /// REQ-UX-077: the progress line text and fraction.
+    #[test]
+    fn progress_text() {
+        assert_eq!(progress_line(Some(1800), Some(6060)), Some((1800.0 / 6060.0, "30 分鐘/101 分鐘".to_string())));
+        assert_eq!(progress_line(Some(300), Some(2700)).map(|p| p.1), Some("5 分鐘/45 分鐘".to_string()));
+        assert_eq!(progress_line(Some(9000), Some(2700)), Some((1.0, "45 分鐘/45 分鐘".to_string())), "past the end: full");
+        for (b, r) in [(None, Some(2700)), (Some(0), Some(2700)), (Some(300), None), (Some(300), Some(0))] {
+            assert_eq!(progress_line(b, r), None, "{b:?} {r:?}");
+        }
+        assert_eq!((length_text(6060), length_text(7200), length_text(2700), length_text(89)), ("1 小時 41 分鐘".into(), "2 小時".into(), "45 分鐘".into(), "1 分鐘".into()));
+    }
+
+    /// REQ-UX-077 with the fixtures: the movie's bookmark, the show's current episode (the card
+    /// cache: a card read first, then no new request), none for the others.
+    #[test]
+    fn details_progress_fixtures() {
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        let want = [("89201", None), ("89202", Some("30 分鐘/90 分鐘")), ("89203", None), ("89205", Some("5 分鐘/45 分鐘"))];
+        for (id, text) in want {
+            open(&mut m, &f, id, t);
+            assert_eq!(m.details_progress().map(|p| p.1), text.map(str::to_string), "{id}");
+            m.back(t);
+        }
+        // The card asked first: the details page sends no current episode request.
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        m.want_current(ServiceId::Netflix, vec!["89205".into()], "card", t);
+        settle(&mut m, &f, t);
+        let n = m.logs.iter().filter(|l| l.contains("card current request")).count();
+        m.open_details(ServiceId::Netflix, test_title(&f, "89205"), t);
+        assert!(!m.out.iter().any(|(j, _)| matches!(j, crate::browse::Job::Current { .. })), "{:?}", m.out);
+        settle(&mut m, &f, t);
+        assert_eq!(m.logs.iter().filter(|l| l.contains("card current request")).count(), n);
+        assert_eq!(m.details_progress().map(|p| p.1).as_deref(), Some("5 分鐘/45 分鐘"));
+        // REQ-UX-067: the current episode and its synopsis.
+        let (head, syn) = m.details_episode().unwrap();
+        assert_eq!(head, "第 2 季第 2 集：第 2 集：細節 2-2");
+        assert!(syn.unwrap().starts_with("虛構的第 2 季第 2 集簡介"));
+    }
+
+    /// REQ-UX-078, 012: the info lines and the right column; no data, no part (no space).
+    #[test]
+    fn info_and_right_lines() {
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        let lines = |m: &Model| {
+            let x = m.details.as_ref().unwrap().data.as_ref().unwrap();
+            (info_lines(x), right_lines(x))
+        };
+        let text = |s: &str| Fact::Text(s.into());
+        let badge = |s: &str| Fact::Badge(s.into());
+        open(&mut m, &f, "89202", t);
+        let (info, right) = lines(&m);
+        assert_eq!(info, [vec![text("2026"), text("1 小時 30 分鐘"), badge("高畫質")], vec![badge("保護級"), text("虛構的分級原因")]]);
+        assert_eq!(right, vec![("演員", "演員甲, 演員乙, 演員丙".to_string()), ("類型", "測試類型一, 測試類型二".to_string()), ("電影性質", "測試性質".to_string())]);
+        m.back(t);
+        open(&mut m, &f, "89205", t);
+        let (info, right) = lines(&m);
+        assert_eq!(info, [vec![text("2026"), text("迷你影集"), badge("高畫質")], vec![badge("普遍級"), text("虛構的分級原因")]]);
+        assert_eq!(right.iter().map(|r| r.0).collect::<Vec<_>>(), ["演員", "類型", "節目性質"]);
+        m.back(t);
+        // No kind text, quality, reason or right column data: only the year and the rating.
+        open(&mut m, &f, "89203", t);
+        let (info, right) = lines(&m);
+        assert_eq!(info, [vec![text("2026")], vec![badge("普遍級")]]);
+        assert!(right.is_empty());
+        assert_eq!(m.details_episode(), None, "no current episode: the title's synopsis");
+        // Nothing at all: no line.
+        let x = Details { year: None, maturity: None, runtime_s: None, ..m.details.as_ref().unwrap().data.clone().unwrap() };
+        assert_eq!(info_lines(&x), [vec![], vec![]]);
+    }
+
+    /// REQ-UX-079: the row order, a button the service lacks leaves no space, the focus order.
+    #[test]
+    fn button_row() {
+        use RowButton::*;
+        assert_eq!(row_buttons(true, true), vec![Play, MyList, Rate]);
+        assert_eq!(row_buttons(false, true), vec![Play, Rate]);
+        assert_eq!(row_buttons(true, false), vec![Play, MyList]);
+        assert_eq!(row_buttons(false, false), vec![Play]);
+        let all = row_rects(100.0, 50.0, 124.0, &[Play, MyList, Rate]);
+        assert_eq!(all[0], Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(124.0, BUTTON_H)));
+        assert_eq!((all[1].left(), all[1].width(), all[1].center().y), (124.0 + 100.0 + BUTTON_GAP, ROUND, all[0].center().y));
+        assert_eq!(all[2].left(), all[1].right() + BUTTON_GAP);
+        // No my list: 評分 moves left into its place.
+        let no_list = row_rects(100.0, 50.0, 124.0, &[Play, Rate]);
+        assert_eq!(no_list[1], all[1]);
+        let row = [Play, MyList, Rate];
+        assert_eq!((row_step(&row, Play, true), row_step(&row, MyList, true), row_step(&row, Rate, true)), (MyList, Rate, Rate));
+        assert_eq!((row_step(&row, Rate, false), row_step(&row, MyList, false), row_step(&row, Play, false)), (MyList, Play, Play));
+        assert_eq!(row_step(&[Play], Play, true), Play);
+    }
+
+    /// REQ-UX-079 (4): `→` from play goes to 我的清單 on a movie and a show of one season; on a
+    /// show of 2 seasons it switches the season (REQ-BRW-021), and from 我的清單 `←` goes back.
+    #[test]
+    fn button_row_keys() {
+        let f = fake();
+        let (mut m, t) = ready(&f, ServiceId::Netflix);
+        m.lists.supported.insert(ServiceId::Netflix);
+        for id in ["89202", "89204"] {
+            open(&mut m, &f, id, t);
+            m.move_focus(Dir::Right, t);
+            assert!(m.details.as_ref().unwrap().list_focus, "{id}");
+            m.move_focus(Dir::Right, t);
+            assert!(m.details.as_ref().unwrap().list_focus, "the end stays");
+            m.move_focus(Dir::Left, t);
+            assert!(!m.details.as_ref().unwrap().list_focus);
+            m.back(t);
+        }
+        assert!(m.logs.iter().any(|l| l.ends_with("details focus=mylist")));
+        open(&mut m, &f, "89203", t);
+        m.move_focus(Dir::Right, t);
+        settle(&mut m, &f, t);
+        let d = m.details.as_ref().unwrap();
+        assert_eq!((d.season, d.list_focus), (1, false), "2 seasons: → switches the season");
+        m.details_tab(t);
+        m.move_focus(Dir::Left, t);
+        let d = m.details.as_ref().unwrap();
+        assert_eq!((d.season, d.list_focus), (1, false), "from 我的清單: ← to play");
+        // No my list: the focus stays on play.
+        m.lists.supported.clear();
+        m.back(t);
+        open(&mut m, &f, "89202", t);
+        m.move_focus(Dir::Right, t);
+        assert!(!m.details.as_ref().unwrap().list_focus);
+    }
 }
